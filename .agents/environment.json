@@ -1,0 +1,3 @@
+{
+  "install": "pnpm_bin=$(readlink -f \"$(command -v pnpm)\" 2>/dev/null || true); if [ -n \"$pnpm_bin\" ] && [ -f \"$(dirname \"$pnpm_bin\")/install.js\" ] && head -c 64 \"$pnpm_bin\" 2>/dev/null | grep -aFq \"native binary replaces this file\"; then node \"$(dirname \"$pnpm_bin\")/install.js\"; fi && pnpm install --frozen-lockfile && pnpm build && pnpm playwright:install"
+}
