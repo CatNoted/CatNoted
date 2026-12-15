@@ -1,5 +1,11 @@
 {
   "framework": "vite",
-  "buildCommand": "pnpm install && pnpm run build",
-  "outputDirectory": "apps/web/dist"
+  "buildCommand": "pnpm install --frozen-lockfile && pnpm run build",
+  "outputDirectory": "apps/web/dist",
+  "rewrites": [
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
+    }
+  ]
 }
