@@ -59,6 +59,9 @@ coverage/
 catnoted_vfs*
 .env*
 /.jules/
+/.Jules/
+__pycache__/
+*.py[cod]
 apps/web/storybook-static
 
 # playwright

@@ -29,6 +29,11 @@ interface CommandItem {
   action: () => void;
 }
 
+interface IndexedCommandItem extends CommandItem {
+  searchTitle: string;
+  searchSubtitle: string;
+}
+
 const commandGroups = [
   {
     key: 'Open',
@@ -60,64 +65,69 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const listRef = useRef<HTMLDivElement>(null);
   const paletteId = useId();
 
-  const baseCommands = useMemo<CommandItem[]>(
-    () => [
-      {
-        id: 'doc',
-        title: 'Doc Mode',
-        subtitle: 'Open block editor',
-        icon: FileText,
-        action: () => onModeSelect('doc')
-      },
-      {
-        id: 'canvas',
-        title: 'Canvas Mode',
-        subtitle: 'Open spatial whiteboard',
-        icon: Layout,
-        action: () => onModeSelect('canvas')
-      },
-      {
-        id: 'graph',
-        title: 'Graph Mode',
-        subtitle: 'Backlinks & tags',
-        icon: Network,
-        action: () => onModeSelect('graph')
-      },
-      {
-        id: 'zen',
-        title: 'Zen Mode',
-        subtitle: 'Hide sidebars & panels',
-        icon: EyeOff,
-        action: onToggleZen
-      },
-      {
-        id: 'theme',
-        title: isDarkMode ? 'Light Mode' : 'Dark Mode',
-        subtitle: 'Appearance',
-        icon: isDarkMode ? Sun : Moon,
-        action: onToggleTheme
-      },
-      {
-        id: 'settings',
-        title: 'Settings',
-        subtitle: 'API keys & E2EE',
-        icon: Settings,
-        action: onOpenSettings
-      }
-    ],
+  const baseCommands = useMemo<IndexedCommandItem[]>(
+    () =>
+      [
+        {
+          id: 'doc',
+          title: 'Doc Mode',
+          subtitle: 'Open block editor',
+          icon: FileText,
+          action: () => onModeSelect('doc')
+        },
+        {
+          id: 'canvas',
+          title: 'Canvas Mode',
+          subtitle: 'Open spatial whiteboard',
+          icon: Layout,
+          action: () => onModeSelect('canvas')
+        },
+        {
+          id: 'graph',
+          title: 'Graph Mode',
+          subtitle: 'Backlinks & tags',
+          icon: Network,
+          action: () => onModeSelect('graph')
+        },
+        {
+          id: 'zen',
+          title: 'Zen Mode',
+          subtitle: 'Hide sidebars & panels',
+          icon: EyeOff,
+          action: onToggleZen
+        },
+        {
+          id: 'theme',
+          title: isDarkMode ? 'Light Mode' : 'Dark Mode',
+          subtitle: 'Appearance',
+          icon: isDarkMode ? Sun : Moon,
+          action: onToggleTheme
+        },
+        {
+          id: 'settings',
+          title: 'Settings',
+          subtitle: 'API keys & E2EE',
+          icon: Settings,
+          action: onOpenSettings
+        }
+      ].map((cmd) => ({
+        ...cmd,
+        searchTitle: cmd.title.toLowerCase(),
+        searchSubtitle: cmd.subtitle.toLowerCase()
+      })),
     [onModeSelect, onToggleTheme, onToggleZen, onOpenSettings, isDarkMode]
   );
 
   const normalizedSearch = search.trim().toLowerCase();
 
   const visibleGroups = useMemo(() => {
-    const groups: { key: string; items: CommandItem[] }[] = [];
+    const groups: { key: string; items: IndexedCommandItem[] }[] = [];
     for (const group of commandGroups) {
       const items = baseCommands.filter(
         (cmd) =>
           (!normalizedSearch ||
-            cmd.title.toLowerCase().includes(normalizedSearch) ||
-            cmd.subtitle.toLowerCase().includes(normalizedSearch)) &&
+            cmd.searchTitle.includes(normalizedSearch) ||
+            cmd.searchSubtitle.includes(normalizedSearch)) &&
           group.filter(cmd)
       );
       if (items.length) {
