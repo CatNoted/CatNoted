@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Heading1,
   Heading2,
@@ -30,12 +30,32 @@ export interface SlashCommand {
   action: () => void;
 }
 
-interface SlashCommandMenuProps {
+export interface SlashCommandMenuProps {
   query: string;
   position: { top: number; left: number };
   onClose: () => void;
   commands: SlashCommand[];
 }
+
+const VIEWPORT_PADDING = 8;
+const DEFAULT_MENU_WIDTH = 288;
+const DEFAULT_MENU_HEIGHT = 340;
+const EMPTY_MENU_HEIGHT = 84;
+
+const clampMenuPosition = (
+  pos: { top: number; left: number },
+  menuWidth: number,
+  menuHeight: number,
+  viewportWidth: number,
+  viewportHeight: number
+): { top: number; left: number } => {
+  const maxLeft = Math.max(VIEWPORT_PADDING, viewportWidth - menuWidth - VIEWPORT_PADDING);
+  const maxTop = Math.max(VIEWPORT_PADDING, viewportHeight - menuHeight - VIEWPORT_PADDING);
+  return {
+    top: Math.min(Math.max(VIEWPORT_PADDING, pos.top), maxTop),
+    left: Math.min(Math.max(VIEWPORT_PADDING, pos.left), maxLeft),
+  };
+};
 
 const groupNames = ['Block Types', 'Lists', 'Advanced Blocks', 'AI Tools', 'Others'] as const;
 type GroupName = typeof groupNames[number];
@@ -65,6 +85,11 @@ export const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
 }) => {
   const menuRef = useRef<HTMLDivElement>(null);
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [measuredSize, setMeasuredSize] = useState<{ width: number; height: number } | null>(null);
+  const [viewport, setViewport] = useState(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1024,
+    height: typeof window !== 'undefined' ? window.innerHeight : 768,
+  }));
 
   // ⚡ Bolt Optimization: Hoist query.toLowerCase() out of filter loop and memoize results
   const filtered = React.useMemo(() => {
@@ -83,6 +108,44 @@ export const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
   useEffect(() => {
     setSelectedIndex(0);
   }, [query]);
+
+  // Measure actual rendered dimensions and respond to viewport resizes
+  useLayoutEffect(() => {
+    const measure = () => {
+      if (typeof window !== 'undefined') {
+        setViewport((prev) =>
+          prev.width === window.innerWidth && prev.height === window.innerHeight
+            ? prev
+            : { width: window.innerWidth, height: window.innerHeight }
+        );
+      }
+      if (menuRef.current) {
+        const rect = menuRef.current.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          setMeasuredSize((prev) =>
+            prev && Math.abs(prev.width - rect.width) < 1 && Math.abs(prev.height - rect.height) < 1
+              ? prev
+              : { width: rect.width, height: rect.height }
+          );
+        }
+      }
+    };
+
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [filtered.length, position.top, position.left]);
+
+  const fallbackWidth = Math.min(DEFAULT_MENU_WIDTH, Math.max(160, viewport.width - VIEWPORT_PADDING * 2));
+  const effectiveMaxHeight = Math.max(120, Math.min(DEFAULT_MENU_HEIGHT, viewport.height - VIEWPORT_PADDING * 2));
+  const fallbackHeight = filtered.length === 0 ? EMPTY_MENU_HEIGHT : effectiveMaxHeight;
+  const clampedPosition = clampMenuPosition(
+    position,
+    measuredSize?.width && measuredSize.width > 0 ? measuredSize.width : fallbackWidth,
+    measuredSize?.height && measuredSize.height > 0 ? measuredSize.height : fallbackHeight,
+    viewport.width,
+    viewport.height
+  );
 
   // Keyboard navigation
   useEffect(() => {
@@ -138,8 +201,8 @@ export const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
     return (
       <div
         ref={menuRef}
-        style={{ top: `${position.top}px`, left: `${position.left}px` }}
-        className="fixed z-[9999] w-72 bg-card border border-border rounded-xl shadow-xl py-3 px-4 text-center select-none"
+        style={{ top: `${clampedPosition.top}px`, left: `${clampedPosition.left}px` }}
+        className="fixed z-[9999] w-72 max-w-[calc(100vw-1rem)] bg-card border border-border rounded-xl shadow-xl py-3 px-4 text-center select-none"
       >
         <p className="text-[12.5px] font-medium text-foreground">
           No matching commands
@@ -165,8 +228,12 @@ export const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
   return (
     <div
       ref={menuRef}
-      style={{ top: `${position.top}px`, left: `${position.left}px` }}
-      className="fixed z-[9999] w-72 bg-card border border-border rounded-xl shadow-xl py-1.5 overflow-hidden flex flex-col max-h-[340px]"
+      style={{
+        top: `${clampedPosition.top}px`,
+        left: `${clampedPosition.left}px`,
+        maxHeight: `${effectiveMaxHeight}px`,
+      }}
+      className="fixed z-[9999] w-72 max-w-[calc(100vw-1rem)] bg-card border border-border rounded-xl shadow-xl py-1.5 overflow-hidden flex flex-col"
     >
       {/* Scrollable list area */}
       <div className="flex-1 overflow-y-auto px-1.5 space-y-2">
@@ -190,12 +257,12 @@ export const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
                   return (
                     <button
                       key={cmd.id}
+                      type="button"
                       data-index={originalIndex}
                       onMouseDown={(e) => {
                         e.preventDefault();
                         cmd.action();
                       }}
-                      onClick={() => cmd.action()}
                       onMouseEnter={() => setSelectedIndex(originalIndex)}
                       className={`w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg text-left transition-colors group ${
                         isSelected

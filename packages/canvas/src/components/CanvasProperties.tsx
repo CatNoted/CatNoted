@@ -9,7 +9,10 @@ import {
   AlignRight,
   ArrowUpToLine,
   Layers,
+  Lock,
+  Unlock,
 } from 'lucide-react';
+import { CANVAS_FILL_COLORS, CONNECTOR_COLORS } from '../utils/styles.js';
 
 interface CanvasPropertiesProps {
   selectedElements: CanvasElement[];
@@ -17,17 +20,26 @@ interface CanvasPropertiesProps {
   elements: Record<string, CanvasElement>;
 }
 
-export const CanvasProperties: React.FC<CanvasPropertiesProps> = ({ selectedElements, onUpdateElement, elements }) => {
+const PANEL_CLASSES =
+  'absolute top-16 left-3 right-3 sm:left-auto sm:top-4 sm:right-4 z-40 bg-card/90 backdrop-blur-md border border-border/60 rounded-2xl p-3.5 sm:p-4 flex flex-col gap-4 sm:gap-5 shadow-xl shadow-border/5 sm:w-64 max-h-[calc(100%-15rem)] xl:max-h-[calc(100%-10.5rem)] overflow-y-auto animate-in fade-in slide-in-from-right-4 duration-200';
+
+export const CanvasProperties: React.FC<CanvasPropertiesProps> = ({
+  selectedElements,
+  onUpdateElement,
+  elements,
+}) => {
   if (selectedElements.length === 0) return null;
 
   const element = selectedElements[0];
+  const allLocked = selectedElements.every((el) => Boolean(el.locked));
+  const isLocked = Boolean(element.locked);
 
   const handleUpdate = (updates: Partial<CanvasElement>) => {
-    selectedElements.forEach(el => onUpdateElement(el.id, updates));
+    selectedElements.forEach((el) => onUpdateElement(el.id, updates));
   };
 
   const handleUpdateConnector = (updates: Partial<ConnectorInfo>) => {
-    selectedElements.forEach(el => {
+    selectedElements.forEach((el) => {
       if (el.connector) {
         onUpdateElement(el.id, {
           connector: {
@@ -64,11 +76,16 @@ export const CanvasProperties: React.FC<CanvasPropertiesProps> = ({ selectedElem
   };
 
   const handleToggleLock = () => {
-    selectedElements.forEach(el => onUpdateElement(el.id, { locked: !el.locked }));
+    const nextLocked = !allLocked;
+    selectedElements.forEach((el) => onUpdateElement(el.id, { locked: nextLocked }));
   };
 
   const handleNudge = (dx: number, dy: number) => {
-    selectedElements.forEach(el => onUpdateElement(el.id, { x: el.x + dx, y: el.y + dy }));
+    selectedElements.forEach((el) => {
+      if (!el.locked) {
+        onUpdateElement(el.id, { x: el.x + dx, y: el.y + dy });
+      }
+    });
   };
 
   if (element.type === 'connector') {
@@ -79,16 +96,48 @@ export const CanvasProperties: React.FC<CanvasPropertiesProps> = ({ selectedElem
     const arrowStart = conn.arrowStart || false;
     const arrowEnd = conn.arrowEnd || false;
     const labelVal = conn.label || '';
+    const activeColor = conn.color || '';
+    const activeBorder = element.borderStyle || 'solid';
 
     return (
-      <div className="absolute top-6 right-6 z-40 bg-card/90 backdrop-blur-md border border-border/60 rounded-2xl p-4 flex flex-col gap-5 shadow-xl shadow-border/5 w-64 animate-in fade-in slide-in-from-right-4 duration-200">
+      <div
+        className={PANEL_CLASSES}
+        onPointerDown={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
+      >
         <div className="text-[10px] font-mono font-semibold text-muted-foreground uppercase tracking-widest border-b border-border pb-2 flex items-center justify-between">
           <span>Properties</span>
           <span className="bg-muted text-primary px-1.5 py-0.5 rounded text-[9px]">connector</span>
         </div>
 
+        {/* Connector Color */}
+        <div className="flex flex-col gap-2">
+          <span className="text-xs text-muted-foreground font-medium flex items-center gap-1.5">
+            <Palette className="w-3.5 h-3.5" /> Color
+          </span>
+          <div className="flex flex-wrap gap-1.5">
+            {CONNECTOR_COLORS.map((c) => {
+              const isActive = activeColor === c.value;
+              return (
+                <button
+                  key={c.label}
+                  onClick={() => handleUpdateConnector({ color: c.value })}
+                  style={c.value ? { backgroundColor: c.value } : undefined}
+                  className={`w-6 h-6 rounded-md border border-border hover:scale-110 transition-transform ${
+                    !c.value ? 'bg-primary' : ''
+                  } ${isActive ? 'ring-2 ring-primary ring-offset-1 ring-offset-background' : ''}`}
+                  title={c.label}
+                  aria-label={`Set connector color to ${c.label}`}
+                  aria-pressed={isActive}
+                  type="button"
+                />
+              );
+            })}
+          </div>
+        </div>
+
         {/* Curve Type */}
-        <div className="flex flex-col gap-2.5">
+        <div className="flex flex-col gap-2">
           <span className="text-xs text-muted-foreground font-medium flex items-center gap-1.5">
             <Layers className="w-3.5 h-3.5" /> Curve Style
           </span>
@@ -100,6 +149,7 @@ export const CanvasProperties: React.FC<CanvasPropertiesProps> = ({ selectedElem
                   ? 'bg-background shadow-sm text-primary font-bold'
                   : 'text-muted-foreground hover:text-foreground'
               }`}
+              aria-pressed={curveType === 'bezier'}
               type="button"
             >
               Bezier
@@ -111,6 +161,7 @@ export const CanvasProperties: React.FC<CanvasPropertiesProps> = ({ selectedElem
                   ? 'bg-background shadow-sm text-primary font-bold'
                   : 'text-muted-foreground hover:text-foreground'
               }`}
+              aria-pressed={curveType === 'straight'}
               type="button"
             >
               Straight
@@ -122,6 +173,7 @@ export const CanvasProperties: React.FC<CanvasPropertiesProps> = ({ selectedElem
                   ? 'bg-background shadow-sm text-primary font-bold'
                   : 'text-muted-foreground hover:text-foreground'
               }`}
+              aria-pressed={curveType === 'stepped' || curveType === 'orthogonal'}
               type="button"
             >
               Stepped
@@ -129,8 +181,63 @@ export const CanvasProperties: React.FC<CanvasPropertiesProps> = ({ selectedElem
           </div>
         </div>
 
+        {/* Line Style */}
+        <div className="flex flex-col gap-2">
+          <span className="text-xs text-muted-foreground font-medium flex items-center gap-1.5">
+            <Square className="w-3.5 h-3.5" /> Border
+          </span>
+          <div className="flex items-center gap-1 bg-muted/50 p-1 rounded-lg w-fit">
+            <button
+              onClick={() => handleUpdate({ borderStyle: 'solid' })}
+              className={`px-2 py-1 text-[10px] font-semibold rounded-md transition-colors ${
+                activeBorder === 'solid'
+                  ? 'bg-background shadow-sm text-primary font-bold'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+              type="button"
+              aria-label="Solid border"
+              aria-pressed={activeBorder === 'solid'}
+            >
+              <Square className="w-4 h-4" />
+            </button>
+            <button
+              onClick={() => handleUpdate({ borderStyle: 'dashed' })}
+              className={`px-2 py-1 text-[10px] font-semibold rounded-md transition-colors ${
+                activeBorder === 'dashed'
+                  ? 'bg-background shadow-sm text-primary font-bold'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+              type="button"
+              aria-label="Dashed border"
+              aria-pressed={activeBorder === 'dashed'}
+            >
+              <CircleDashed className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Opacity */}
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-muted-foreground font-medium">Opacity</span>
+            <span className="text-xs font-mono text-muted-foreground/80 bg-muted px-1.5 rounded">
+              {Math.round((element.opacity ?? 1) * 100)}%
+            </span>
+          </div>
+          <input
+            type="range"
+            min="0.1"
+            max="1"
+            step="0.1"
+            value={element.opacity ?? 1}
+            onChange={(e) => handleUpdate({ opacity: parseFloat(e.target.value) })}
+            className="w-full"
+            aria-label="Opacity"
+          />
+        </div>
+
         {/* Arrowheads */}
-        <div className="flex flex-col gap-2.5">
+        <div className="flex flex-col gap-2">
           <span className="text-xs text-muted-foreground font-medium flex items-center gap-1.5">
             <ArrowUpToLine className="w-3.5 h-3.5" /> Arrowheads
           </span>
@@ -156,91 +263,123 @@ export const CanvasProperties: React.FC<CanvasPropertiesProps> = ({ selectedElem
           </div>
         </div>
 
-        {/* Inline Label */}
-        <div className="flex flex-col gap-2.5">
-          <span className="text-xs text-muted-foreground font-medium">Inline Label</span>
+        {/* Inline Label & Lock */}
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-muted-foreground font-medium">Inline Label</span>
+            <button
+              onClick={handleToggleLock}
+              className={`inline-flex items-center gap-1 text-[10px] font-semibold rounded-md border px-2 py-0.5 transition-colors ${
+                allLocked
+                  ? 'bg-primary text-primary-foreground border-primary'
+                  : 'text-foreground/90 border-border hover:bg-muted'
+              }`}
+              aria-pressed={allLocked}
+              type="button"
+            >
+              {allLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+              {allLocked ? 'Unlock' : 'Lock'}
+            </button>
+          </div>
           <input
             type="text"
             value={labelVal}
-            onChange={(e) => handleUpdateConnector({ label: e.target.value })}
+            readOnly={isLocked}
+            onChange={(e) => {
+              if (!isLocked) handleUpdateConnector({ label: e.target.value });
+            }}
             placeholder="No label"
-            className="w-full text-xs bg-muted border border-border rounded-lg px-2.5 py-1.5 outline-none focus-visible:border-primary transition-colors text-foreground placeholder-muted-foreground/50"
+            className="w-full text-xs bg-muted border border-border rounded-lg px-2.5 py-1.5 outline-none focus-visible:border-primary transition-colors text-foreground placeholder-muted-foreground/50 read-only:opacity-60"
           />
         </div>
       </div>
     );
   }
 
-  const colors = [
-    'bg-white',
-    'bg-red-100',
-    'bg-orange-100',
-    'bg-amber-100',
-    'bg-green-100',
-    'bg-emerald-100',
-    'bg-cyan-100',
-    'bg-blue-100',
-    'bg-indigo-100',
-    'bg-violet-100',
-    'bg-purple-100',
-    'bg-fuchsia-100',
-    'bg-pink-100',
-    'bg-rose-100',
-  ];
+  const activeColor =
+    element.color ||
+    (element.type === 'note' ? 'bg-muted' : element.type === 'frame' ? 'bg-transparent' : 'bg-card');
+  const activeBorder = element.borderStyle || (element.type === 'frame' ? 'dashed' : 'solid');
+  const activeAlign = element.textAlign || (element.type === 'card' ? 'left' : 'center');
 
   return (
-    <div className="absolute top-6 right-6 z-40 bg-card/90 backdrop-blur-md border border-border/60 rounded-2xl p-4 flex flex-col gap-5 shadow-xl shadow-border/5 w-64 animate-in fade-in slide-in-from-right-4 duration-200">
+    <div
+      className={PANEL_CLASSES}
+      onPointerDown={(e) => e.stopPropagation()}
+      onMouseDown={(e) => e.stopPropagation()}
+    >
       <div className="text-[10px] font-mono font-semibold text-muted-foreground uppercase tracking-widest border-b border-border pb-2 flex items-center justify-between">
         <span>Properties</span>
         <span className="bg-muted text-primary px-1.5 py-0.5 rounded text-[9px]">{element.type}</span>
       </div>
 
       {/* Fill Color */}
-      <div className="flex flex-col gap-2.5">
+      <div className="flex flex-col gap-2">
         <span className="text-xs text-muted-foreground font-medium flex items-center gap-1.5">
           <Palette className="w-3.5 h-3.5" /> Fill Color
         </span>
         <div className="flex flex-wrap gap-1.5">
-          {colors.map(color => (
-            <button
-              key={color}
-              onClick={() => handleUpdate({ color })}
-              className={`w-6 h-6 rounded-md border border-border ${color.replace('bg-', 'bg-').replace('-100', '-100 dark:bg-opacity-20')} hover:scale-110 transition-transform ${element.color === color ? 'ring-2 ring-primary ring-offset-1 ring-offset-background' : ''}`}
-              title={color}
-              aria-label={`Set color to ${color}`}
-              type="button"
-            />
-          ))}
+          {CANVAS_FILL_COLORS.map((color) => {
+            const isActive = activeColor === color;
+            return (
+              <button
+                key={color}
+                onClick={() => handleUpdate({ color })}
+                className={`w-6 h-6 rounded-md border border-border ${color} hover:scale-110 transition-transform ${
+                  isActive ? 'ring-2 ring-primary ring-offset-1 ring-offset-background' : ''
+                }`}
+                title={color}
+                aria-label={`Set color to ${color}`}
+                aria-pressed={isActive}
+                type="button"
+              />
+            );
+          })}
         </div>
       </div>
 
       {/* Border Options */}
-      <div className="flex flex-col gap-2.5">
+      <div className="flex flex-col gap-2">
         <span className="text-xs text-muted-foreground font-medium flex items-center gap-1.5">
           <Square className="w-3.5 h-3.5" /> Border
         </span>
         <div className="flex items-center gap-1 bg-muted/50 p-1 rounded-lg w-fit">
           <button
             onClick={() => handleUpdate({ borderStyle: 'solid' })}
-            className="py-1 text-[10px] font-semibold rounded-md transition-colors text-foreground/90 hover:bg-muted"
+            className={`px-2 py-1 text-[10px] font-semibold rounded-md transition-colors ${
+              activeBorder === 'solid'
+                ? 'bg-background shadow-sm text-primary font-bold'
+                : 'text-muted-foreground hover:text-foreground'
+            }`}
             type="button"
             aria-label="Solid border"
+            aria-pressed={activeBorder === 'solid'}
           >
             <Square className="w-4 h-4" />
           </button>
           <button
             onClick={() => handleUpdate({ borderStyle: 'dashed' })}
-            className="py-1 text-[10px] font-semibold rounded-md transition-colors text-foreground/90 hover:bg-muted"
+            className={`px-2 py-1 text-[10px] font-semibold rounded-md transition-colors ${
+              activeBorder === 'dashed'
+                ? 'bg-background shadow-sm text-primary font-bold'
+                : 'text-muted-foreground hover:text-foreground'
+            }`}
             type="button"
             aria-label="Dashed border"
+            aria-pressed={activeBorder === 'dashed'}
           >
             <CircleDashed className="w-4 h-4" />
           </button>
           <button
             onClick={() => handleUpdate({ borderStyle: 'none' })}
-            className="py-1 text-[10px] font-semibold rounded-md transition-colors text-foreground/90 hover:bg-muted px-1.5"
+            className={`px-2 py-1 text-[10px] font-semibold rounded-md transition-colors ${
+              activeBorder === 'none'
+                ? 'bg-background shadow-sm text-primary font-bold'
+                : 'text-muted-foreground hover:text-foreground'
+            }`}
             type="button"
             aria-label="No border"
+            aria-pressed={activeBorder === 'none'}
           >
             None
           </button>
@@ -248,7 +387,7 @@ export const CanvasProperties: React.FC<CanvasPropertiesProps> = ({ selectedElem
       </div>
 
       {/* Opacity */}
-      <div className="flex flex-col gap-2.5">
+      <div className="flex flex-col gap-2">
         <div className="flex items-center justify-between">
           <span className="text-xs text-muted-foreground font-medium">Opacity</span>
           <span className="text-xs font-mono text-muted-foreground/80 bg-muted px-1.5 rounded">
@@ -263,6 +402,7 @@ export const CanvasProperties: React.FC<CanvasPropertiesProps> = ({ selectedElem
           value={element.opacity ?? 1}
           onChange={(e) => handleUpdate({ opacity: parseFloat(e.target.value) })}
           className="w-full"
+          aria-label="Opacity"
         />
       </div>
 
@@ -288,40 +428,61 @@ export const CanvasProperties: React.FC<CanvasPropertiesProps> = ({ selectedElem
           </button>
           <button
             onClick={handleToggleLock}
-            className="text-foreground/90 text-[10px] font-semibold rounded-md border border-border px-2 py-1 hover:bg-muted"
+            className={`inline-flex items-center gap-1 text-[10px] font-semibold rounded-md border px-2 py-1 transition-colors ${
+              allLocked
+                ? 'bg-primary text-primary-foreground border-primary'
+                : 'text-foreground/90 border-border hover:bg-muted'
+            }`}
+            aria-pressed={allLocked}
             type="button"
           >
-            {element.locked ? 'Unlock' : 'Lock'}
+            {allLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+            {allLocked ? 'Unlock' : 'Lock'}
           </button>
         </div>
       </div>
 
       {/* Alignment */}
       {element.type !== 'frame' && (
-        <div className="flex flex-col gap-2.5">
+        <div className="flex flex-col gap-2">
           <span className="text-xs text-muted-foreground font-medium">Text Align</span>
           <div className="flex items-center gap-1 bg-muted/50 p-1 rounded-lg w-fit">
             <button
               onClick={() => handleUpdate({ textAlign: 'left' })}
-              className={`p-1.5 rounded-md transition-colors ${element.textAlign === 'left' ? 'bg-background shadow-sm text-primary font-bold' : 'text-muted-foreground hover:text-foreground'}`}
+              className={`p-1.5 rounded-md transition-colors ${
+                activeAlign === 'left'
+                  ? 'bg-background shadow-sm text-primary font-bold'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
               type="button"
               aria-label="Align text left"
+              aria-pressed={activeAlign === 'left'}
             >
               <AlignLeft className="w-4 h-4" />
             </button>
             <button
               onClick={() => handleUpdate({ textAlign: 'center' })}
-              className={`p-1.5 rounded-md transition-colors ${!element.textAlign || element.textAlign === 'center' ? 'bg-background shadow-sm text-primary font-bold' : 'text-muted-foreground hover:text-foreground'}`}
+              className={`p-1.5 rounded-md transition-colors ${
+                activeAlign === 'center'
+                  ? 'bg-background shadow-sm text-primary font-bold'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
               type="button"
               aria-label="Align text center"
+              aria-pressed={activeAlign === 'center'}
             >
               <AlignCenter className="w-4 h-4" />
             </button>
             <button
               onClick={() => handleUpdate({ textAlign: 'right' })}
-              className={`p-1.5 rounded-md transition-colors ${element.textAlign === 'right' ? 'bg-background shadow-sm text-primary font-bold' : 'text-muted-foreground hover:text-foreground'}`}
+              className={`p-1.5 rounded-md transition-colors ${
+                activeAlign === 'right'
+                  ? 'bg-background shadow-sm text-primary font-bold'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
               type="button"
               aria-label="Align text right"
+              aria-pressed={activeAlign === 'right'}
             >
               <AlignRight className="w-4 h-4" />
             </button>
@@ -330,33 +491,37 @@ export const CanvasProperties: React.FC<CanvasPropertiesProps> = ({ selectedElem
       )}
 
       {/* Nudge Controls */}
-      <div className="flex flex-col gap-2.5 pt-3 border-t border-border/80">
+      <div className="flex flex-col gap-2 pt-3 border-t border-border/80">
         <span className="text-xs text-muted-foreground font-medium">Nudge</span>
         <div className="flex items-center gap-1">
           <button
             onClick={() => handleNudge(0, -1)}
-            className="text-[10px] font-semibold rounded-md border border-border px-2 py-1 text-foreground/90 hover:bg-muted"
+            disabled={allLocked}
+            className="text-[10px] font-semibold rounded-md border border-border px-2 py-1 text-foreground/90 hover:bg-muted disabled:opacity-40 disabled:cursor-not-allowed"
             type="button"
           >
             Up
           </button>
           <button
             onClick={() => handleNudge(0, 1)}
-            className="text-[10px] font-semibold rounded-md border border-border px-2 py-1 text-foreground/90 hover:bg-muted"
+            disabled={allLocked}
+            className="text-[10px] font-semibold rounded-md border border-border px-2 py-1 text-foreground/90 hover:bg-muted disabled:opacity-40 disabled:cursor-not-allowed"
             type="button"
           >
             Down
           </button>
           <button
             onClick={() => handleNudge(-1, 0)}
-            className="text-[10px] font-semibold rounded-md border border-border px-2 py-1 text-foreground/90 hover:bg-muted"
+            disabled={allLocked}
+            className="text-[10px] font-semibold rounded-md border border-border px-2 py-1 text-foreground/90 hover:bg-muted disabled:opacity-40 disabled:cursor-not-allowed"
             type="button"
           >
             Left
           </button>
           <button
             onClick={() => handleNudge(1, 0)}
-            className="text-[10px] font-semibold rounded-md border border-border px-2 py-1 text-foreground/90 hover:bg-muted"
+            disabled={allLocked}
+            className="text-[10px] font-semibold rounded-md border border-border px-2 py-1 text-foreground/90 hover:bg-muted disabled:opacity-40 disabled:cursor-not-allowed"
             type="button"
           >
             Right

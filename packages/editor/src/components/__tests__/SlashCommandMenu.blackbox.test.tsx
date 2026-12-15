@@ -108,4 +108,107 @@ describe('Blackbox Test: SlashCommandMenu Filtering & Trigger Specifications', (
     expect(onAddWidget).toHaveBeenCalled();
     expect(onClose).toHaveBeenCalled();
   });
+
+  it('clamps menu position inside the viewport for out-of-bounds coordinates', async () => {
+    const origWidth = window.innerWidth;
+    const origHeight = window.innerHeight;
+    Object.defineProperty(window, 'innerWidth', { value: 400, configurable: true });
+    Object.defineProperty(window, 'innerHeight', { value: 360, configurable: true });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    let root: ReturnType<typeof createRoot> | null = null;
+
+    try {
+      await act(async () => {
+        root = createRoot(container);
+        root.render(
+          <SlashCommandMenu
+            query=""
+            position={{ top: 500, left: 450 }}
+            onClose={vi.fn()}
+            commands={commands}
+          />
+        );
+      });
+
+      const menu = container.querySelector('.fixed') as HTMLElement | null;
+      expect(menu).not.toBeNull();
+      const top = parseFloat(menu?.style.top || '0');
+      const left = parseFloat(menu?.style.left || '0');
+      expect(left).toBeLessThanOrEqual(400 - 288 - 8);
+      expect(left).toBeGreaterThanOrEqual(8);
+      expect(top).toBeGreaterThanOrEqual(8);
+      expect(top).toBeLessThanOrEqual(360 - 8);
+
+      await act(async () => {
+        root?.render(
+          <SlashCommandMenu
+            query=""
+            position={{ top: -40, left: -30 }}
+            onClose={vi.fn()}
+            commands={commands}
+          />
+        );
+      });
+
+      expect(parseFloat(menu?.style.top || '0')).toBeGreaterThanOrEqual(8);
+      expect(parseFloat(menu?.style.left || '0')).toBeGreaterThanOrEqual(8);
+    } finally {
+      await act(async () => {
+        root?.unmount();
+      });
+      document.body.removeChild(container);
+      Object.defineProperty(window, 'innerWidth', { value: origWidth, configurable: true });
+      Object.defineProperty(window, 'innerHeight', { value: origHeight, configurable: true });
+    }
+  });
+
+  it('fires command action only once when clicked (mousedown + click sequence)', async () => {
+    const actionSpy = vi.fn();
+    const localCommands: SlashCommand[] = [
+      {
+        id: 'text',
+        label: 'Text',
+        description: 'Plain paragraph',
+        icon: <span>T</span>,
+        keywords: ['text'],
+        action: actionSpy,
+      },
+    ];
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    let root: ReturnType<typeof createRoot> | null = null;
+
+    try {
+      await act(async () => {
+        root = createRoot(container);
+        root.render(
+          <SlashCommandMenu
+            query=""
+            position={{ top: 20, left: 20 }}
+            onClose={vi.fn()}
+            commands={localCommands}
+          />
+        );
+      });
+
+      const itemBtn = container.querySelector('button[data-index="0"]') as HTMLButtonElement | null;
+      expect(itemBtn).not.toBeNull();
+
+      await act(async () => {
+        itemBtn?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        itemBtn?.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+        itemBtn?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      });
+
+      expect(actionSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => {
+        root?.unmount();
+      });
+      document.body.removeChild(container);
+    }
+  });
 });

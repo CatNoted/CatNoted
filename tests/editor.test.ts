@@ -1,8 +1,8 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { renderHook, act } from '@testing-library/react';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { renderHook, act, render, screen, fireEvent, cleanup } from '@testing-library/react';
 import { createRoot } from 'react-dom/client';
 import React from 'react';
-import { useDocumentStore, yblocks, ypages, DocumentEditor } from '@catnoted/editor';
+import { useDocumentStore, ydoc, yblocks, ypages, undoManager, DocumentEditor } from '@catnoted/editor';
 
 describe('Editor Store (useDocumentStore)', () => {
   beforeEach(() => {
@@ -256,8 +256,9 @@ describe('Editor Store (useDocumentStore)', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
 
+    let root: ReturnType<typeof createRoot>;
     await act(async () => {
-      const root = createRoot(container);
+      root = createRoot(container);
       root.render(
         React.createElement(DocumentEditor, { activePage: 'page-target-page' })
       );
@@ -270,6 +271,173 @@ describe('Editor Store (useDocumentStore)', () => {
     expect(container.textContent).toContain('Source Page');
     expect(container.textContent).toContain('This links to [[Target Page]]');
 
+    await act(async () => {
+      root.unmount();
+    });
     document.body.removeChild(container);
   });
+
+  it('createPage inserts initial blocks into yblocks with parentId and clean title', () => {
+    const { result } = renderHook(() => useDocumentStore('root-doc-node'));
+
+    let pageId = '';
+    act(() => {
+      pageId = result.current.createPage('Architecture Notes', '📐');
+    });
+
+    expect(pageId).toBe('page-architecture-notes');
+    expect(ypages.get(pageId)?.title).toBe('Architecture Notes');
+    const createdBlocks = yblocks.toArray().filter((b) => b.parentId === pageId);
+    expect(createdBlocks.length).toBeGreaterThanOrEqual(1);
+    expect(createdBlocks[0].type).toBe('heading');
+    expect(createdBlocks[0].content).toBe('Architecture Notes');
+    expect(ydoc.getArray(`blocks_${pageId}`).length).toBe(0);
+  });
+
+  it('moveBlock accurately moves downward, upward, and to end without off-by-one bug', () => {
+    act(() => {
+      yblocks.insert(0, [
+        { id: 'm1', type: 'text', content: 'A', parentId: 'root-doc-node' },
+        { id: 'm2', type: 'text', content: 'B', parentId: 'root-doc-node' },
+        { id: 'm3', type: 'text', content: 'C', parentId: 'root-doc-node' },
+      ]);
+    });
+
+    const { result } = renderHook(() => useDocumentStore('root-doc-node'));
+
+    // Move m1 downward onto m2 -> [B, A, C]
+    act(() => {
+      result.current.moveBlock('m1', 'm2');
+    });
+    expect(result.current.blocks.map((b) => b.id)).toEqual(['m2', 'm1', 'm3']);
+
+    // Move m3 upward onto m2 -> [C, B, A]
+    act(() => {
+      result.current.moveBlock('m3', 'm2');
+    });
+    expect(result.current.blocks.map((b) => b.id)).toEqual(['m3', 'm2', 'm1']);
+
+    // Move m3 to end (targetId = null) -> [B, A, C]
+    act(() => {
+      result.current.moveBlock('m3', null, 'after');
+    });
+    expect(result.current.blocks.map((b) => b.id)).toEqual(['m2', 'm1', 'm3']);
+  });
+
+  it('supports Y.UndoManager undo and redo across splitBlock, mergeWithPreviousBlock, moveBlock, and deleteBlock', () => {
+    act(() => {
+      undoManager.clear();
+      yblocks.insert(0, [
+        { id: 'ub-1', type: 'text', content: 'Hello world', parentId: 'root-doc-node' },
+      ]);
+    });
+
+    const { result } = renderHook(() => useDocumentStore('root-doc-node'));
+
+    act(() => {
+      result.current.splitBlock('ub-1', 'Hello', ' world');
+    });
+    expect(result.current.blocks.map((b) => b.content)).toEqual(['Hello', ' world']);
+    expect(result.current.canUndo).toBe(true);
+
+    act(() => {
+      result.current.undo();
+    });
+    expect(result.current.blocks.map((b) => b.content)).toEqual(['Hello world']);
+    expect(result.current.canRedo).toBe(true);
+
+    act(() => {
+      result.current.redo();
+    });
+    expect(result.current.blocks.map((b) => b.content)).toEqual(['Hello', ' world']);
+
+    const secondId = result.current.blocks[1].id;
+    act(() => {
+      const caret = result.current.mergeWithPreviousBlock('ub-1', secondId);
+      expect(caret).toBe(5);
+    });
+    expect(result.current.blocks.map((b) => b.content)).toEqual(['Hello world']);
+
+    act(() => {
+      result.current.undo();
+    });
+    expect(result.current.blocks.map((b) => b.content)).toEqual(['Hello', ' world']);
+  });
 });
+
+describe('DocumentEditor End-to-End Integration', () => {
+  beforeEach(() => {
+    ydoc.transact(() => {
+      yblocks.delete(0, yblocks.length);
+      ypages.clear();
+    });
+    undoManager.clear();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('renders slash blocks, id={block.id}, contiguous ordered numbers, theme, inline formatting, and PageHeader rename', async () => {
+    act(() => {
+      ypages.set('page-e2e', {
+        id: 'page-e2e',
+        title: 'E2E Page',
+        icon: '🧪',
+        createdAt: Date.now(),
+      });
+      yblocks.insert(0, [
+        { id: 'e2e-h1', type: 'heading', content: 'E2E Page', properties: { level: 1 }, parentId: 'page-e2e' },
+        { id: 'e2e-callout', type: 'callout', content: 'Callout text', properties: { calloutBg: 'emerald' }, parentId: 'page-e2e' },
+        { id: 'e2e-math', type: 'math', content: 'a^2 + b^2 = c^2', parentId: 'page-e2e' },
+        { id: 'e2e-table', type: 'table', content: '', properties: { rows: [['H1', 'H2'], ['C1', 'C2']] }, parentId: 'page-e2e' },
+        { id: 'e2e-ord1', type: 'ordered', content: 'Step 1', parentId: 'page-e2e' },
+        { id: 'e2e-ord2', type: 'ordered', content: 'Step 2', parentId: 'page-e2e' },
+        { id: 'e2e-txt', type: 'text', content: 'Format me', parentId: 'page-e2e' },
+        { id: 'e2e-widget', type: 'widget', content: '', properties: { widgetId: 'w1', srcDoc: '<span>Widget</span>' }, parentId: 'page-e2e' },
+      ]);
+    });
+
+    const onRenamePage = vi.fn();
+
+    const { container } = render(
+      React.createElement(DocumentEditor, {
+        activePage: 'page-e2e',
+        theme: 'light',
+        onRenamePage,
+      })
+    );
+
+    // Block IDs and contiguous ordered numbers
+    expect(document.getElementById('e2e-h1')).not.toBeNull();
+    expect(document.getElementById('e2e-ord1')?.textContent).toContain('1.');
+    expect(document.getElementById('e2e-ord2')?.textContent).toContain('2.');
+    expect(container.querySelector('.katex')).not.toBeNull();
+    expect(container.querySelector('iframe')?.getAttribute('srcDoc')).toContain('<html class="light">');
+
+    // FloatingBubbleMenu formats textarea text into Yjs
+    const txtArea = document.querySelector('textarea[data-block-id="e2e-txt"]') as HTMLTextAreaElement;
+    await act(async () => {
+      txtArea.focus();
+      txtArea.setSelectionRange(0, 6);
+      document.dispatchEvent(new Event('mouseup', { bubbles: true }));
+    });
+    await act(async () => {
+      fireEvent.mouseDown(screen.getByRole('button', { name: 'Format italic text' }));
+    });
+    expect(yblocks.toArray().find((b) => b.id === 'e2e-txt')?.content).toBe('*Format* me');
+
+    // PageHeader commits on Enter and passes true oldTitle ('E2E Page') BEFORE updatePageMeta
+    const titleInput = screen.getByPlaceholderText('Untitled') as HTMLInputElement;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    await act(async () => {
+      titleInput.focus();
+      setter?.call(titleInput, 'Renamed E2E');
+      titleInput.dispatchEvent(new Event('input', { bubbles: true }));
+      fireEvent.keyDown(titleInput, { key: 'Enter' });
+    });
+    expect(onRenamePage).toHaveBeenCalledWith('E2E Page', 'Renamed E2E');
+  });
+});
+

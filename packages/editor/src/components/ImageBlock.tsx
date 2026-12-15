@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
-import { Image as ImageIcon, AlignLeft, AlignCenter, AlignRight } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Image as ImageIcon, AlignLeft, AlignCenter, AlignRight, Pencil } from 'lucide-react';
 
-interface ImageBlockProps {
+export interface ImageBlockProps {
   id: string;
   url?: string;
   caption?: string;
@@ -10,6 +10,24 @@ interface ImageBlockProps {
   onUpdateProps: (props: { url?: string; caption?: string; width?: number; align?: 'left' | 'center' | 'right' }) => void;
   onDelete: () => void;
 }
+
+const isSafeImageUrl = (raw: string): boolean => {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (
+    (trimmed.startsWith('/') && !trimmed.startsWith('//')) ||
+    trimmed.startsWith('./') ||
+    trimmed.startsWith('../')
+  ) {
+    return !/\s/.test(trimmed);
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return ['http:', 'https:', 'data:', 'blob:'].includes(parsed.protocol);
+  } catch {
+    return false;
+  }
+};
 
 export const ImageBlock: React.FC<ImageBlockProps> = ({
   id: _id,
@@ -22,54 +40,96 @@ export const ImageBlock: React.FC<ImageBlockProps> = ({
 }) => {
   const [urlInput, setUrlInput] = useState(url);
   const [isEditing, setIsEditing] = useState(!url);
+  const [error, setError] = useState<string | null>(null);
+  const prevUrlRef = useRef(url);
 
-  const isSafeUrl = (url: string) => {
-    try {
-      const parsed = new URL(url, window.location.origin);
-      return ['http:', 'https:', 'data:', 'blob:'].includes(parsed.protocol);
-    } catch {
-      return false;
+  useEffect(() => {
+    if (prevUrlRef.current !== url) {
+      setUrlInput(url);
+      setError(null);
+      setIsEditing(!url);
+      prevUrlRef.current = url;
     }
-  };
+  }, [url]);
 
   const handleSaveUrl = () => {
-    if (!urlInput.trim()) return;
     const sanitized = urlInput.trim();
-    if (!isSafeUrl(sanitized)) {
-      alert("Invalid URL format");
+    if (!sanitized) {
+      setError('Please enter an image URL');
       return;
     }
+    if (!isSafeImageUrl(sanitized)) {
+      setError('Invalid URL format');
+      return;
+    }
+    setError(null);
     onUpdateProps({ url: sanitized });
     setIsEditing(false);
+  };
+
+  const handleCancelEdit = () => {
+    setUrlInput(url);
+    setError(null);
+    if (url) {
+      setIsEditing(false);
+    }
   };
 
   const alignClass =
     align === 'left' ? 'justify-start' : align === 'right' ? 'justify-end' : 'justify-center';
 
+  const safeSrc = isSafeImageUrl(url) ? url : '';
+
   return (
     <div className="w-full my-3 select-none group/img">
       {isEditing ? (
-        <div className="p-3 bg-muted border border-border rounded-xl flex items-center gap-2">
-          <ImageIcon className="w-4 h-4 text-muted-foreground shrink-0" />
-          <input
-            type="text"
-            value={urlInput}
-            aria-label="Image URL"
-            onChange={(e) => setUrlInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') handleSaveUrl();
-            }}
-            placeholder="Paste image URL..."
-            className="flex-1 bg-transparent text-xs font-mono text-foreground outline-none"
-            autoFocus
-          />
-          <button
-            type="button"
-            onClick={handleSaveUrl}
-            className="px-3 py-1 bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-medium rounded-lg transition-colors"
-          >
-            Insert Image
-          </button>
+        <div className="p-3 bg-muted border border-border rounded-xl">
+          <div className="flex items-center gap-2">
+            <ImageIcon className="w-4 h-4 text-muted-foreground shrink-0" />
+            <input
+              type="text"
+              value={urlInput}
+              aria-label="Image URL"
+              aria-invalid={Boolean(error)}
+              onChange={(e) => {
+                setUrlInput(e.target.value);
+                if (error) setError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleSaveUrl();
+                } else if (e.key === 'Escape' && url) {
+                  e.preventDefault();
+                  handleCancelEdit();
+                }
+              }}
+              placeholder="Paste image URL..."
+              className="flex-1 min-w-0 bg-transparent text-xs font-mono text-foreground outline-none"
+              autoFocus
+            />
+            {url && (
+              <button
+                type="button"
+                onClick={handleCancelEdit}
+                className="px-2.5 py-1 text-muted-foreground hover:text-foreground hover:bg-card text-xs font-medium rounded-lg transition-colors shrink-0"
+              >
+                Cancel
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleSaveUrl}
+              className="px-3 py-1 bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-medium rounded-lg transition-colors shrink-0"
+            >
+              {url ? 'Save' : 'Insert Image'}
+            </button>
+          </div>
+          {error && (
+            <p role="alert" className="text-xs text-danger mt-2">
+              {error}
+            </p>
+          )}
         </div>
       ) : (
         <div className={`flex flex-col ${alignClass} items-center`}>
@@ -77,10 +137,10 @@ export const ImageBlock: React.FC<ImageBlockProps> = ({
             style={{ width: `${width}%` }}
             className="relative rounded-2xl overflow-hidden border border-border/60 shadow-sm transition-all"
           >
-            <img src={url} alt={caption || 'Embedded Image'} className="w-full h-auto object-cover" />
+            <img src={safeSrc} alt={caption || 'Embedded Image'} className="w-full h-auto object-cover" />
 
             {/* Controls Bar */}
-            <div className="absolute top-2 right-2 opacity-0 group-hover/img:opacity-100 focus-within:opacity-100 transition-opacity bg-card/80 backdrop-blur-md p-1 rounded-xl flex items-center gap-1 text-foreground text-xs">
+            <div className="absolute top-2 right-2 opacity-100 md:opacity-0 md:group-hover/img:opacity-100 focus-within:opacity-100 transition-opacity bg-card/85 backdrop-blur-md p-1 rounded-xl flex items-center gap-1 text-foreground text-xs border border-border/50">
               {([25, 50, 75, 100] as const).map((w) => (
                 <button
                   key={w}
@@ -126,6 +186,20 @@ export const ImageBlock: React.FC<ImageBlockProps> = ({
                 aria-pressed={align === 'right'}
               >
                 <AlignRight className="w-3 h-3" />
+              </button>
+              <div className="w-px h-3 bg-border mx-1" />
+              <button
+                type="button"
+                onClick={() => {
+                  setUrlInput(url);
+                  setError(null);
+                  setIsEditing(true);
+                }}
+                className="p-1 rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"
+                title="Edit image URL"
+                aria-label="Edit image URL"
+              >
+                <Pencil className="w-3 h-3" />
               </button>
             </div>
           </div>

@@ -2,34 +2,42 @@ import React, { useRef, useEffect, useState, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { SlashCommandMenu, buildSlashCommands } from './SlashCommandMenu.js';
 
-interface TextBlockProps {
+export interface TextBlockProps {
   onKeyDown?: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void;
   id: string;
   type?: string;
   content: string;
   onChange: (value: string) => void;
   onEnter: () => void;
+  onSplit?: (before: string, after: string) => void;
   onBackspace: () => void;
+  onMerge?: (content: string) => void;
   onSetType: (type: string, properties?: Record<string, unknown>) => void;
   onAddWidget: () => void;
   focusOnMount?: boolean;
+  focusPosition?: 'start' | 'end' | number;
   blockType?: string;
   onFocus?: () => void;
   onBlur?: () => void;
 }
 
 const TextBlockBase: React.FC<TextBlockProps> = ({
+  id,
   content,
   type: _type,
   onChange,
   onEnter,
+  onSplit,
   onBackspace,
+  onMerge,
   onSetType,
   onAddWidget,
   focusOnMount = false,
+  focusPosition,
   blockType,
   onFocus,
   onBlur,
+  onKeyDown,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -37,13 +45,22 @@ const TextBlockBase: React.FC<TextBlockProps> = ({
   const [slashActive, setSlashActive] = useState(false);
   const [slashQuery, setSlashQuery] = useState('');
   const [menuPos, setMenuPos] = useState({ top: 0, left: 0 });
-  const [localFocused, setLocalFocused] = useState(false);
+  const [_localFocused, setLocalFocused] = useState(false);
 
   useEffect(() => {
     if (focusOnMount && textareaRef.current) {
-      textareaRef.current.focus();
+      const el = textareaRef.current;
+      el.focus();
+      const len = el.value.length;
+      const pos =
+        typeof focusPosition === 'number'
+          ? Math.max(0, Math.min(len, focusPosition))
+          : focusPosition === 'start'
+            ? 0
+            : len;
+      el.setSelectionRange(pos, pos);
     }
-  }, [focusOnMount]);
+  }, [focusOnMount, focusPosition]);
 
   // Handle auto-resize
   useEffect(() => {
@@ -71,8 +88,8 @@ const TextBlockBase: React.FC<TextBlockProps> = ({
     const cursorPos = e.target.selectionStart ?? val.length;
     const textBeforeCursor = val.slice(0, cursorPos);
 
-    // Find the slash at the start of the text
-    const slashMatch = textBeforeCursor.match(/^\/(\S*)$/);
+    // Find the slash at the start of the text (allowing leading whitespace)
+    const slashMatch = textBeforeCursor.match(/^\s*\/(\S*)$/);
 
     if (slashMatch) {
       const query = slashMatch[1]; // text after the slash (group 1)
@@ -94,7 +111,7 @@ const TextBlockBase: React.FC<TextBlockProps> = ({
   const handleSetType = useCallback(
     (type: string, properties?: Record<string, unknown>) => {
       // Remove the slash trigger text from content
-      const cleaned = content.replace(/^\/\S*\s*/, '');
+      const cleaned = content.replace(/^\s*\/\S*\s*/, '');
       onChange(cleaned);
       onSetType(type, properties);
       closeMenu();
@@ -103,7 +120,7 @@ const TextBlockBase: React.FC<TextBlockProps> = ({
   );
 
   const handleAddWidget = useCallback(() => {
-    const cleaned = content.replace(/^\/\S*\s*/, '');
+    const cleaned = content.replace(/^\s*\/\S*\s*/, '');
     onChange(cleaned);
     onAddWidget();
     closeMenu();
@@ -116,6 +133,9 @@ const TextBlockBase: React.FC<TextBlockProps> = ({
   });
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    onKeyDown?.(e);
+    if (e.defaultPrevented) return;
+
     // Let the slash menu consume Enter/Arrow keys when open
     if (slashActive) {
       if (['Enter', 'ArrowUp', 'ArrowDown', 'Escape'].includes(e.key)) {
@@ -171,7 +191,17 @@ const TextBlockBase: React.FC<TextBlockProps> = ({
           }
         }
       } else {
-        onEnter();
+        const textarea = textareaRef.current;
+        const rawStart = textarea?.selectionStart ?? content.length;
+        const rawEnd = textarea?.selectionEnd ?? rawStart;
+        const start = Math.min(rawStart, rawEnd);
+        const end = Math.max(rawStart, rawEnd);
+
+        if (start < content.length && onSplit) {
+          onSplit(content.slice(0, start), content.slice(end));
+        } else {
+          onEnter();
+        }
       }
     } else if (e.key === 'Backspace') {
       if (slashActive) {
@@ -179,9 +209,18 @@ const TextBlockBase: React.FC<TextBlockProps> = ({
         if (slashQuery.length === 0) {
           closeMenu();
         }
-      } else if (content.length === 0) {
-        e.preventDefault();
-        onBackspace();
+      } else {
+        const textarea = textareaRef.current;
+        const selStart = textarea?.selectionStart ?? 0;
+        const selEnd = textarea?.selectionEnd ?? 0;
+        if (selStart === 0 && selEnd === 0) {
+          e.preventDefault();
+          if (content.length > 0 && onMerge) {
+            onMerge(content);
+          } else {
+            onBackspace();
+          }
+        }
       }
     }
   };
@@ -202,6 +241,7 @@ const TextBlockBase: React.FC<TextBlockProps> = ({
         <textarea
           aria-label={`Text block`}
           role="textbox"
+          data-block-id={id}
           ref={textareaRef}
           value={content}
           onChange={handleChange}

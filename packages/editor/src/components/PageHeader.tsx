@@ -1,11 +1,16 @@
 import React, { useState, useRef, useEffect } from 'react';
 import * as LucideIcons from 'lucide-react';
 
+const LUCIDE_ICON_MAP = LucideIcons as unknown as Record<
+  string,
+  React.ComponentType<{ className?: string }> | undefined
+>;
+
 export const renderPageIcon = (icon: string | undefined, className = "w-5 h-5") => {
   if (!icon) return <LucideIcons.FileText className={className} />;
   if (icon.startsWith('lucide:')) {
     const iconName = icon.slice(7);
-    const IconComponent = (LucideIcons as any)[iconName];
+    const IconComponent = LUCIDE_ICON_MAP[iconName];
     if (IconComponent) {
       return <IconComponent className={className} />;
     }
@@ -13,7 +18,7 @@ export const renderPageIcon = (icon: string | undefined, className = "w-5 h-5") 
   return <span className={`select-none flex items-center justify-center text-center ${className}`}>{icon}</span>;
 };
 
-interface PageHeaderProps {
+export interface PageHeaderProps {
   title: string;
   icon?: string;
   coverUrl?: string;
@@ -58,6 +63,24 @@ const PRESET_ICONS = [
   'Compass', 'Coffee', 'Bell'
 ];
 
+const isSafeCoverUrl = (raw: string): boolean => {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (
+    (trimmed.startsWith('/') && !trimmed.startsWith('//')) ||
+    trimmed.startsWith('./') ||
+    trimmed.startsWith('../')
+  ) {
+    return !/\s/.test(trimmed);
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return ['http:', 'https:', 'data:', 'blob:'].includes(parsed.protocol);
+  } catch {
+    return false;
+  }
+};
+
 export const PageHeader: React.FC<PageHeaderProps> = ({
   title,
   icon,
@@ -74,22 +97,46 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [showCoverPicker, setShowCoverPicker] = useState(false);
   const [coverInputUrl, setCoverInputUrl] = useState('');
+  const [coverUrlError, setCoverUrlError] = useState<string | null>(null);
+  const [draftTitle, setDraftTitle] = useState(title);
+
   const emojiMenuRef = useRef<HTMLDivElement>(null);
+  const emojiTriggerRef = useRef<HTMLButtonElement>(null);
   const coverMenuRef = useRef<HTMLDivElement>(null);
+  const coverTriggerRef = useRef<HTMLButtonElement>(null);
+  const draftTitleRef = useRef(title);
+  const committedTitleRef = useRef(title);
+
+  useEffect(() => {
+    draftTitleRef.current = title;
+    committedTitleRef.current = title;
+    setDraftTitle(title);
+  }, [title]);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
-      if (emojiMenuRef.current && !emojiMenuRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        emojiMenuRef.current &&
+        !emojiMenuRef.current.contains(target) &&
+        !emojiTriggerRef.current?.contains(target)
+      ) {
         setShowEmojiPicker(false);
       }
-      if (coverMenuRef.current && !coverMenuRef.current.contains(e.target as Node)) {
+      if (
+        coverMenuRef.current &&
+        !coverMenuRef.current.contains(target) &&
+        !coverTriggerRef.current?.contains(target)
+      ) {
         setShowCoverPicker(false);
+        setCoverUrlError(null);
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setShowEmojiPicker(false);
         setShowCoverPicker(false);
+        setCoverUrlError(null);
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
@@ -99,6 +146,29 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
       document.removeEventListener('keydown', handleKeyDown);
     };
   }, []);
+
+  const commitTitle = () => {
+    const nextTitle = draftTitleRef.current;
+    if (nextTitle !== committedTitleRef.current) {
+      committedTitleRef.current = nextTitle;
+      onTitleChange(nextTitle);
+    }
+  };
+
+  const handleTitleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      commitTitle();
+      e.currentTarget.blur();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      draftTitleRef.current = title;
+      committedTitleRef.current = title;
+      setDraftTitle(title);
+      e.currentTarget.blur();
+    }
+  };
 
   const readingTime = Math.max(1, Math.ceil(wordCount / 200));
   const formattedDate = createdAt
@@ -112,7 +182,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
   const renderEmojiPickerDropdown = () => (
     <div
       ref={emojiMenuRef}
-      className="absolute left-0 top-full mt-2 z-50 p-4 bg-card border border-border rounded-2xl shadow-2xl w-72 text-left select-none animate-in fade-in-50 duration-200"
+      className="absolute left-0 top-full mt-2 z-50 p-4 bg-card border border-border rounded-2xl shadow-2xl w-72 max-w-[calc(100vw-2rem)] text-left select-none animate-in fade-in-50 duration-200"
     >
       <div className="flex items-center justify-between pb-2 mb-2 border-b border-border">
         <span className="text-xs font-bold text-foreground">
@@ -126,7 +196,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
               setShowEmojiPicker(false);
             }}
             aria-label="Remove page icon"
-            className="text-[10px] text-destructive hover:underline font-semibold"
+            className="text-[10px] text-danger hover:underline font-semibold"
           >
             Remove
           </button>
@@ -139,7 +209,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
         </span>
         <div className="grid grid-cols-5 gap-1.5">
           {PRESET_ICONS.map((iconName) => {
-            const IconComponent = (LucideIcons as any)[iconName];
+            const IconComponent = LUCIDE_ICON_MAP[iconName];
             return (
               <button
                 key={iconName}
@@ -183,19 +253,28 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
     </div>
   );
 
-  const isSafeUrl = (url: string) => {
-    try {
-      const parsed = new URL(url, window.location.origin);
-      return ['http:', 'https:', 'data:', 'blob:'].includes(parsed.protocol);
-    } catch {
-      return false;
+  const handleSaveCustomCoverUrl = () => {
+    const sanitized = coverInputUrl.trim();
+    if (!sanitized) {
+      setCoverUrlError('Please enter a cover URL');
+      return;
     }
+    if (!isSafeCoverUrl(sanitized)) {
+      setCoverUrlError('Invalid URL format');
+      return;
+    }
+    setCoverUrlError(null);
+    onCoverChange(sanitized);
+    setCoverInputUrl('');
+    setShowCoverPicker(false);
   };
 
-  const renderCoverPickerDropdown = () => (
+  const renderCoverPickerDropdown = (align: 'left' | 'right' = 'left') => (
     <div
       ref={coverMenuRef}
-      className="absolute left-0 top-full mt-2 z-50 p-4 bg-card border border-border rounded-2xl shadow-2xl w-80 text-left select-none animate-in fade-in-50 duration-200"
+      className={`absolute ${
+        align === 'right' ? 'right-0' : 'left-0'
+      } top-full mt-2 z-50 p-4 bg-card border border-border rounded-2xl shadow-2xl w-80 max-w-[calc(100vw-2rem)] text-left select-none animate-in fade-in-50 duration-200`}
     >
       <div className="flex items-center justify-between pb-2 mb-3 border-b border-border">
         <span className="text-xs font-bold text-foreground">
@@ -206,10 +285,11 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
             type="button"
             onClick={() => {
               onCoverChange(undefined);
+              setCoverUrlError(null);
               setShowCoverPicker(false);
             }}
             aria-label="Remove page cover image"
-            className="text-[10px] text-destructive hover:opacity-80 font-semibold"
+            className="text-[10px] text-danger hover:underline font-semibold"
           >
             Remove
           </button>
@@ -234,6 +314,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
                     const reader = new FileReader();
                     reader.onload = (event) => {
                       if (event.target?.result) {
+                        setCoverUrlError(null);
                         onCoverChange(event.target.result as string);
                         setShowCoverPicker(false);
                       }
@@ -258,29 +339,33 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
                 placeholder="https://images.unsplash.com/..."
                 value={coverInputUrl}
                 aria-label="Custom cover image URL"
-                onChange={(e) => setCoverInputUrl(e.target.value)}
-                className="flex-1 text-[11px] px-2 py-1 border border-border rounded-lg bg-card text-foreground focus:outline-none focus-visible:ring-1 focus-visible:ring-border"
+                aria-invalid={Boolean(coverUrlError)}
+                onChange={(e) => {
+                  setCoverInputUrl(e.target.value);
+                  if (coverUrlError) setCoverUrlError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleSaveCustomCoverUrl();
+                  }
+                }}
+                className="flex-1 min-w-0 text-[11px] px-2 py-1 border border-border rounded-lg bg-card text-foreground focus:outline-none focus-visible:ring-1 focus-visible:ring-border"
               />
               <button
                 type="button"
-                onClick={() => {
-                  if (coverInputUrl.trim()) {
-                    const sanitized = coverInputUrl.trim();
-                    if (!isSafeUrl(sanitized)) {
-                      alert("Invalid URL format");
-                      return;
-                    }
-                    onCoverChange(sanitized);
-                    setCoverInputUrl('');
-                    setShowCoverPicker(false);
-                  }
-                }}
+                onClick={handleSaveCustomCoverUrl}
                 aria-label="Save custom cover URL"
-                className="px-2.5 py-1 bg-primary hover:bg-primary/90 text-primary-foreground rounded-lg text-[10px] font-semibold transition-colors"
+                className="px-2.5 py-1 bg-primary hover:bg-primary/90 text-primary-foreground rounded-lg text-[10px] font-semibold transition-colors shrink-0"
               >
                 Save
               </button>
             </div>
+            {coverUrlError && (
+              <p role="alert" className="text-[11px] text-danger mt-1.5">
+                {coverUrlError}
+              </p>
+            )}
           </div>
         </div>
 
@@ -294,6 +379,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
                 key={i}
                 type="button"
                 onClick={() => {
+                  setCoverUrlError(null);
                   onCoverChange(gradient);
                   setShowCoverPicker(false);
                 }}
@@ -316,6 +402,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
                 key={i}
                 type="button"
                 onClick={() => {
+                  setCoverUrlError(null);
                   onCoverChange(url);
                   setShowCoverPicker(false);
                 }}
@@ -335,47 +422,60 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
     <div className="group/header relative w-full mb-8 select-none">
       {/* Cover Image Banner */}
       {coverUrl ? (
-        <div className="relative w-full h-44 sm:h-52 rounded-2xl overflow-hidden mb-6 bg-muted">
-          {coverUrl.startsWith('linear-gradient') ? (
-            <div className="w-full h-full" style={{ background: coverUrl }} />
-          ) : (
-            <img
-              src={coverUrl}
-              alt="Page cover"
-              className="w-full h-full object-cover animate-fade-in"
-            />
-          )}
+        <div className="relative w-full mb-6">
+          <div className="relative w-full h-44 sm:h-52 rounded-2xl overflow-hidden bg-muted">
+            {coverUrl.startsWith('linear-gradient') ? (
+              <div className="w-full h-full" style={{ background: coverUrl }} />
+            ) : (
+              <img
+                src={coverUrl}
+                alt="Page cover"
+                className="w-full h-full object-cover animate-fade-in"
+              />
+            )}
 
-          {/* Cover Actions Overlay */}
-          <div className="absolute inset-0 bg-gradient-to-t from-black/40 via-transparent to-transparent opacity-0 group-hover/header:opacity-100 focus-within:opacity-100 transition-opacity flex items-end justify-end p-3 gap-2 z-10">
-            <button
-              type="button"
-              onClick={() => setShowCoverPicker(!showCoverPicker)}
-              aria-expanded={showCoverPicker}
-              aria-haspopup="true"
-              aria-label="Change cover image"
-              className="px-2.5 py-1.5 bg-black/60 hover:bg-black/80 text-white rounded-lg text-xs font-medium backdrop-blur-md transition-all flex items-center gap-1.5 shadow-sm focus-visible:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
+            {/* Cover Actions Overlay */}
+            <div
+              className={`absolute inset-0 bg-gradient-to-t from-black/40 via-transparent to-transparent transition-opacity flex items-end justify-end p-3 gap-2 z-10 ${
+                showCoverPicker
+                  ? 'opacity-100'
+                  : 'opacity-100 md:opacity-0 md:group-hover/header:opacity-100 focus-within:opacity-100'
+              }`}
             >
-              <LucideIcons.Image className="w-3.5 h-3.5" />
-              Change cover
-            </button>
-            <button
-              type="button"
-              onClick={() => onCoverChange(undefined)}
-              aria-label="Remove cover image"
-              className="px-2.5 py-1.5 bg-black/60 hover:bg-destructive text-white hover:text-white rounded-lg text-xs font-medium backdrop-blur-md transition-all flex items-center gap-1.5 shadow-sm focus-visible:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-destructive/50"
-            >
-              <LucideIcons.Trash2 className="w-3.5 h-3.5" />
-              Remove cover
-            </button>
+              <button
+                ref={coverTriggerRef}
+                type="button"
+                onClick={() => {
+                  setShowCoverPicker((prev) => !prev);
+                  setShowEmojiPicker(false);
+                  setCoverUrlError(null);
+                }}
+                aria-expanded={showCoverPicker}
+                aria-haspopup="true"
+                aria-label="Change cover image"
+                className="px-2.5 py-1.5 bg-black/60 hover:bg-black/80 text-white rounded-lg text-xs font-medium backdrop-blur-md transition-all flex items-center gap-1.5 shadow-sm focus-visible:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
+              >
+                <LucideIcons.Image className="w-3.5 h-3.5" />
+                Change cover
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onCoverChange(undefined);
+                  setShowCoverPicker(false);
+                  setCoverUrlError(null);
+                }}
+                aria-label="Remove cover image"
+                className="px-2.5 py-1.5 bg-black/60 hover:bg-danger text-white hover:text-white rounded-lg text-xs font-medium backdrop-blur-md transition-all flex items-center gap-1.5 shadow-sm focus-visible:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-danger/50"
+              >
+                <LucideIcons.Trash2 className="w-3.5 h-3.5" />
+                Remove cover
+              </button>
+            </div>
           </div>
 
-          {/* Cover Picker Modal (when cover exists) */}
-          {showCoverPicker && (
-            <div className="absolute right-3 top-14 z-50">
-              {renderCoverPickerDropdown()}
-            </div>
-          )}
+          {/* Cover Picker Dropdown (rendered outside overflow-hidden cover container, anchored right-0) */}
+          {showCoverPicker && renderCoverPickerDropdown('right')}
         </div>
       ) : null}
 
@@ -384,8 +484,12 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
         {!icon && (
           <div className="relative inline-block">
             <button
+              ref={emojiTriggerRef}
               type="button"
-              onClick={() => setShowEmojiPicker(!showEmojiPicker)}
+              onClick={() => {
+                setShowEmojiPicker((prev) => !prev);
+                setShowCoverPicker(false);
+              }}
               aria-expanded={showEmojiPicker}
               aria-haspopup="true"
               aria-label="Add icon"
@@ -402,8 +506,13 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
         {!coverUrl && (
           <div className="relative inline-block">
             <button
+              ref={coverTriggerRef}
               type="button"
-              onClick={() => setShowCoverPicker(!showCoverPicker)}
+              onClick={() => {
+                setShowCoverPicker((prev) => !prev);
+                setShowEmojiPicker(false);
+                setCoverUrlError(null);
+              }}
               aria-expanded={showCoverPicker}
               aria-haspopup="true"
               aria-label="Add cover"
@@ -413,7 +522,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
               Add cover
             </button>
 
-            {showCoverPicker && renderCoverPickerDropdown()}
+            {showCoverPicker && renderCoverPickerDropdown('left')}
           </div>
         )}
 
@@ -436,8 +545,12 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
       {icon && (
         <div className="relative inline-block mb-4 -ml-2">
           <button
+            ref={emojiTriggerRef}
             type="button"
-            onClick={() => setShowEmojiPicker(!showEmojiPicker)}
+            onClick={() => {
+              setShowEmojiPicker((prev) => !prev);
+              setShowCoverPicker(false);
+            }}
             aria-expanded={showEmojiPicker}
             aria-haspopup="true"
             aria-label="Change page icon"
@@ -461,8 +574,13 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
       <div className="w-full">
         <input
           type="text"
-          value={title}
-          onChange={(e) => onTitleChange(e.target.value)}
+          value={draftTitle}
+          onChange={(e) => {
+            draftTitleRef.current = e.target.value;
+            setDraftTitle(e.target.value);
+          }}
+          onBlur={commitTitle}
+          onKeyDown={handleTitleKeyDown}
           placeholder="Untitled"
           className="w-full
             text-3xl sm:text-[32px]

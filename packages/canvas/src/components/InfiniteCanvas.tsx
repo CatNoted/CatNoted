@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useDocumentStore, ydoc, yblocks } from '@catnoted/editor';
-import { CanvasElement } from '@catnoted/shared';
+import { BlockNode, CanvasElement } from '@catnoted/shared';
 import { useCanvasViewport } from '../hooks/useCanvasViewport.js';
 import { CanvasCard } from './CanvasCard.js';
 import { ConnectorLine } from './ConnectorLine.js';
@@ -11,6 +11,34 @@ import { CanvasToolbar } from './CanvasToolbar.js';
 import { CanvasProperties } from './CanvasProperties.js';
 
 export const ycanvas = ydoc.getMap<CanvasElement>('canvas');
+
+export interface InfiniteCanvasProps {
+  activePage?: string;
+}
+
+type PtrEvt = React.MouseEvent | React.PointerEvent;
+
+let uniqueIdCounter = 0;
+function createUniqueCanvasId(prefix: string): string {
+  uniqueIdCounter += 1;
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}-${crypto.randomUUID()}`;
+  }
+  return `${prefix}-${Date.now()}-${uniqueIdCounter}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function getElementSize(elem: CanvasElement): { width: number; height: number } {
+  if (elem.type === 'card') {
+    return { width: elem.width || 240, height: elem.height || 120 };
+  }
+  if (elem.type === 'frame') {
+    return { width: elem.width || 480, height: elem.height || 360 };
+  }
+  if (elem.type === 'note') {
+    return { width: elem.width || 180, height: elem.height || 180 };
+  }
+  return { width: elem.width || 200, height: elem.height || 100 };
+}
 
 function getIntersectionPoint(
   fromX: number,
@@ -48,9 +76,15 @@ function getIntersectionPoint(
   }
 }
 
-export const InfiniteCanvas: React.FC = () => {
-  const { blocks, deleteBlock } = useDocumentStore();
+export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
+  activePage = 'root-doc-node',
+}) => {
+  const effectivePageId = activePage || 'root-doc-node';
+  const { blocks, addBlock, deleteBlock } = useDocumentStore(effectivePageId);
   const [elements, setElements] = useState<Record<string, CanvasElement>>({});
+
+  // Measured container viewport size for Minimap
+  const [viewportSize, setViewportSize] = useState({ width: 900, height: 500 });
 
   // Selection state
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -65,7 +99,7 @@ export const InfiniteCanvas: React.FC = () => {
   // Undo / Restore states for deleted elements and blocks
   const [undoToast, setUndoToast] = useState<{
     elements: CanvasElement[];
-    blocks: any[];
+    blocks: BlockNode[];
   } | null>(null);
 
   // Marquee selection states
@@ -79,22 +113,73 @@ export const InfiniteCanvas: React.FC = () => {
   const dragStartMouse = useRef({ x: 0, y: 0 });
 
   // Resize states
-  const activeResizeHandle = useRef<{ handle: string, id: string } | null>(null);
-  const resizeStartRect = useRef<{ x: number, y: number, w: number, h: number } | null>(null);
+  const activeResizeHandle = useRef<{ handle: string; id: string } | null>(null);
+  const resizeStartRect = useRef<{ x: number; y: number; w: number; h: number } | null>(null);
+
+  // Pointer vs mouse deduplication guards on root canvas container
+  const downPointerHandledRef = useRef(false);
+  const movePointerHandledRef = useRef(false);
+  const upPointerHandledRef = useRef(false);
 
   const {
     pan,
     scale,
+    panRef,
+    scaleRef,
     setPan,
-    setScale,
+    zoomToCenter,
+    resetViewport,
     handleMouseDown,
     handleMouseMove,
     handleMouseUp,
     handleWheel,
     transformStyle,
     containerRef,
-    isSpacePan
+    isSpacePan,
   } = useCanvasViewport();
+
+  const clientToCanvas = useCallback(
+    (clientX: number, clientY: number) => {
+      const rect = containerRef.current?.getBoundingClientRect();
+      const offsetX = rect ? rect.left : 0;
+      const offsetY = rect ? rect.top : 0;
+      return {
+        x: (clientX - offsetX - panRef.current.x) / scaleRef.current,
+        y: (clientY - offsetY - panRef.current.y) / scaleRef.current,
+      };
+    },
+    [containerRef, panRef, scaleRef]
+  );
+
+  // Measure canvas container dimensions for Minimap via ResizeObserver
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const updateSize = () => {
+      const rect = el.getBoundingClientRect();
+      const width = el.clientWidth || Math.round(rect.width);
+      const height = el.clientHeight || Math.round(rect.height);
+      if (width > 0 && height > 0) {
+        setViewportSize((prev) =>
+          prev.width === width && prev.height === height ? prev : { width, height }
+        );
+      }
+    };
+
+    updateSize();
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(() => {
+        updateSize();
+      });
+      observer.observe(el);
+      return () => observer.disconnect();
+    }
+
+    window.addEventListener('resize', updateSize);
+    return () => window.removeEventListener('resize', updateSize);
+  }, [containerRef]);
 
   // Attach native wheel event for zooming/panning
   useEffect(() => {
@@ -104,13 +189,13 @@ export const InfiniteCanvas: React.FC = () => {
     return () => {
       el.removeEventListener('wheel', handleWheel);
     };
-  }, [handleWheel]);
+  }, [containerRef, handleWheel]);
 
   // Sync elements map from Yjs
   useEffect(() => {
     const updateElements = () => {
       const currentMap: Record<string, CanvasElement> = {};
-      Array.from(ycanvas.keys()).forEach(key => {
+      Array.from(ycanvas.keys()).forEach((key) => {
         const val = ycanvas.get(key);
         if (val) currentMap[key] = val;
       });
@@ -124,8 +209,36 @@ export const InfiniteCanvas: React.FC = () => {
     };
   }, []);
 
-  // Prepopulate coordinates for blocks that don't have position elements in Yjs
+  // Clean up stale ycanvas card entries whose backing blocks were deleted from yblocks
+  const cleanupStaleCards = useCallback(() => {
+    const existingBlockIds = new Set(
+      yblocks
+        .toArray()
+        .map((b) => b?.id)
+        .filter((id): id is string => Boolean(id))
+    );
+
+    const keysToDelete: string[] = [];
+    for (const key of Array.from(ycanvas.keys())) {
+      const elem = ycanvas.get(key);
+      if (elem && elem.type === 'card') {
+        const targetBlockId = elem.blockId || elem.id;
+        if (!existingBlockIds.has(targetBlockId)) {
+          keysToDelete.push(key);
+        }
+      }
+    }
+
+    if (keysToDelete.length > 0) {
+      ydoc.transact(() => {
+        keysToDelete.forEach((key) => ycanvas.delete(key));
+      });
+    }
+  }, []);
+
+  // Prepopulate coordinates for activePage blocks and remove stale card entries
   useEffect(() => {
+    cleanupStaleCards();
     ydoc.transact(() => {
       blocks.forEach((block, index) => {
         if (!ycanvas.has(block.id)) {
@@ -138,51 +251,81 @@ export const InfiniteCanvas: React.FC = () => {
             height: 120,
             zIndex: 10,
             rotation: 0,
-            blockId: block.id
+            blockId: block.id,
           });
         }
       });
     });
-  }, [blocks]);
+  }, [blocks, cleanupStaleCards]);
 
-  // Handle keyboard Delete / Backspace to remove selected elements or custom connectors
+  useEffect(() => {
+    yblocks.observe(cleanupStaleCards);
+    return () => {
+      yblocks.unobserve(cleanupStaleCards);
+    };
+  }, [cleanupStaleCards]);
+
+  // Clear transient selection/interaction state when switching activePage
+  useEffect(() => {
+    setSelectedIds([]);
+    setActiveConnectorStart(null);
+    setConnectorMousePos(null);
+    setMarqueeStart(null);
+    setMarqueeEnd(null);
+  }, [effectivePageId]);
+
+  // Handle keyboard Delete / Backspace, Escape, Grid Snap, Lock, and Z-order
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const activeElement = document.activeElement;
-      if (activeElement && (activeElement.tagName === 'INPUT' || activeElement.tagName === 'TEXTAREA' || activeElement.getAttribute('contenteditable') === 'true')) {
+      if (
+        activeElement &&
+        (activeElement.tagName === 'INPUT' ||
+          activeElement.tagName === 'TEXTAREA' ||
+          activeElement.getAttribute('contenteditable') === 'true')
+      ) {
         return;
       }
 
       if (e.key === 'Delete' || e.key === 'Backspace') {
         if (selectedIds.length > 0) {
-          // Check if any card is selected
-          const containsCard = selectedIds.some(id => {
+          const deletableIds = selectedIds.filter((id) => {
+            const elem = ycanvas.get(id);
+            return elem && !elem.locked;
+          });
+
+          if (deletableIds.length === 0) {
+            return;
+          }
+
+          const containsCard = deletableIds.some((id) => {
             const elem = ycanvas.get(id);
             return elem && elem.type === 'card';
           });
 
           if (containsCard) {
-            const confirmDelete = window.confirm('Are you sure you want to delete the selected card(s)? This will also remove their backing document blocks.');
+            const confirmDelete = window.confirm(
+              'Are you sure you want to delete the selected card(s)? This will also remove their backing document blocks.'
+            );
             if (!confirmDelete) return;
           }
 
           const elementsToSave: CanvasElement[] = [];
-          const blocksToSave: any[] = [];
-
-          const blocksMap = new Map(blocks.map(b => [b.id, b]));
+          const blocksToSave: BlockNode[] = [];
+          const blocksMap = new Map(blocks.map((b) => [b.id, b]));
 
           ydoc.transact(() => {
-            selectedIds.forEach(id => {
+            deletableIds.forEach((id) => {
               if (ycanvas.has(id)) {
                 const elem = ycanvas.get(id);
-                if (elem) {
+                if (elem && !elem.locked) {
                   elementsToSave.push(elem);
                   if (elem.type === 'card' && elem.blockId) {
                     const blockData = blocksMap.get(elem.blockId);
                     if (blockData) {
                       blocksToSave.push(blockData);
                     }
-                    deleteBlock(elem.id);
+                    deleteBlock(elem.blockId);
                   }
                   ycanvas.delete(id);
                 }
@@ -193,11 +336,10 @@ export const InfiniteCanvas: React.FC = () => {
           if (elementsToSave.length > 0) {
             setUndoToast({
               elements: elementsToSave,
-              blocks: blocksToSave
+              blocks: blocksToSave,
             });
-            // Automatically hide undo toast after 8 seconds
             setTimeout(() => {
-              setUndoToast(prev => {
+              setUndoToast((prev) => {
                 if (prev && prev.elements === elementsToSave) {
                   return null;
                 }
@@ -206,7 +348,7 @@ export const InfiniteCanvas: React.FC = () => {
             }, 8000);
           }
 
-          setSelectedIds([]);
+          setSelectedIds((prev) => prev.filter((id) => !deletableIds.includes(id)));
         }
       } else if (e.key === 'Escape') {
         setSelectedIds([]);
@@ -215,12 +357,12 @@ export const InfiniteCanvas: React.FC = () => {
         setMarqueeStart(null);
         setMarqueeEnd(null);
       } else if (e.shiftKey && e.key.toLowerCase() === 'g') {
-        setSnapToGrid(prev => !prev);
-      } else if (e.ctrlKey && e.key.toLowerCase() === 'l') {
+        setSnapToGrid((prev) => !prev);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') {
         e.preventDefault();
         if (selectedIds.length > 0) {
           ydoc.transact(() => {
-            selectedIds.forEach(id => {
+            selectedIds.forEach((id) => {
               const elem = ycanvas.get(id);
               if (elem) {
                 ycanvas.set(id, { ...elem, locked: !elem.locked });
@@ -245,9 +387,9 @@ export const InfiniteCanvas: React.FC = () => {
               maxZ = 0;
             }
 
-            selectedIds.forEach(id => {
+            selectedIds.forEach((id) => {
               const elem = ycanvas.get(id);
-              if (elem) {
+              if (elem && !elem.locked) {
                 ycanvas.set(id, { ...elem, zIndex: e.key === '[' ? minZ - 1 : maxZ + 1 });
               }
             });
@@ -257,9 +399,9 @@ export const InfiniteCanvas: React.FC = () => {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedIds]);
+  }, [selectedIds, blocks, deleteBlock]);
 
-  const bringToFront = (ids: string[]) => {
+  const bringToFront = useCallback((ids: string[]) => {
     ydoc.transact(() => {
       let maxZ = 10;
       for (const el of ycanvas.values()) {
@@ -269,271 +411,355 @@ export const InfiniteCanvas: React.FC = () => {
       }
 
       const nextZ = maxZ + 1;
-      ids.forEach(id => {
+      ids.forEach((id) => {
         const current = ycanvas.get(id);
         if (current) {
           ycanvas.set(id, { ...current, zIndex: nextZ });
         }
       });
     });
-  };
+  }, []);
+
+  // Current page block ID set and page-scoped visible elements
+  const currentPageBlockIds = useMemo(() => new Set(blocks.map((b) => b.id)), [blocks]);
+
+  const visibleElements = useMemo(() => {
+    const map: Record<string, CanvasElement> = {};
+    for (const [key, el] of Object.entries(elements)) {
+      if (el.type === 'card') {
+        const targetBlockId = el.blockId || el.id;
+        if (currentPageBlockIds.has(targetBlockId)) {
+          map[key] = el;
+        }
+      } else if (el.type === 'connector' && el.connector) {
+        const fromEl = elements[el.connector.from];
+        const toEl = elements[el.connector.to];
+        const fromIsOtherPageCard =
+          fromEl?.type === 'card' && !currentPageBlockIds.has(fromEl.blockId || fromEl.id);
+        const toIsOtherPageCard =
+          toEl?.type === 'card' && !currentPageBlockIds.has(toEl.blockId || toEl.id);
+        if (!fromIsOtherPageCard && !toIsOtherPageCard) {
+          map[key] = el;
+        }
+      } else {
+        map[key] = el;
+      }
+    }
+    return map;
+  }, [elements, currentPageBlockIds]);
+
+  const { customConnectors, nonBlockElements } = useMemo(() => {
+    const connectors: CanvasElement[] = [];
+    const nonBlocks: CanvasElement[] = [];
+    for (const el of Object.values(visibleElements)) {
+      if (el.type === 'connector' && el.connector) {
+        connectors.push(el);
+      } else if (el.type !== 'card' && el.type !== 'connector') {
+        nonBlocks.push(el);
+      }
+    }
+    return { customConnectors: connectors, nonBlockElements: nonBlocks };
+  }, [visibleElements]);
+
+  const selectedElements = useMemo(
+    () => selectedIds.map((id) => visibleElements[id]).filter(Boolean),
+    [selectedIds, visibleElements]
+  );
 
   // Handle starting a connection drag
-  const handleStartConnector = (e: React.MouseEvent, fromId: string) => {
-    e.stopPropagation();
-    setActiveConnectorStart(fromId);
-
-    // Convert client coordinates to canvas coordinates
-    const canvasX = (e.clientX - pan.x) / scale;
-    const canvasY = (e.clientY - pan.y) / scale;
-    setConnectorMousePos({ x: canvasX, y: canvasY });
-  };
+  const handleStartConnector = useCallback(
+    (e: PtrEvt, fromId: string) => {
+      e.stopPropagation();
+      setActiveConnectorStart(fromId);
+      setConnectorMousePos(clientToCanvas(e.clientX, e.clientY));
+    },
+    [clientToCanvas]
+  );
 
   // Drag select toggle
-  const handleSelectToggle = (e: React.MouseEvent, id: string) => {
-    e.stopPropagation();
-    if (e.shiftKey) {
-      setSelectedIds(prev => {
-        if (prev.includes(id)) {
-          return prev.filter(item => item !== id);
+  const handleSelectToggle = useCallback(
+    (e: PtrEvt, id: string) => {
+      e.stopPropagation();
+      if (e.shiftKey) {
+        setSelectedIds((prev) => {
+          if (prev.includes(id)) {
+            return prev.filter((item) => item !== id);
+          } else {
+            bringToFront([...prev, id]);
+            return [...prev, id];
+          }
+        });
+      } else {
+        if (!selectedIds.includes(id)) {
+          bringToFront([id]);
+          setSelectedIds([id]);
         } else {
-          bringToFront([...prev, id]);
-          return [...prev, id];
+          bringToFront(selectedIds);
+        }
+      }
+    },
+    [selectedIds, bringToFront]
+  );
+
+  const handleCardDragStart = useCallback(
+    (e: PtrEvt, id: string) => {
+      e.stopPropagation();
+
+      let targetDragIds = [...selectedIds];
+      if (!targetDragIds.includes(id)) {
+        if (e.shiftKey) {
+          targetDragIds = [...targetDragIds, id];
+          setSelectedIds(targetDragIds);
+        } else {
+          targetDragIds = [id];
+          setSelectedIds(targetDragIds);
+        }
+      }
+
+      bringToFront(targetDragIds);
+
+      const coords: Record<string, { x: number; y: number }> = {};
+      targetDragIds.forEach((dragId) => {
+        const elem = ycanvas.get(dragId) || elements[dragId];
+        if (elem && !elem.locked) {
+          coords[dragId] = { x: elem.x, y: elem.y };
         }
       });
-    } else {
-      if (!selectedIds.includes(id)) {
-        bringToFront([id]);
-        setSelectedIds([id]);
-      } else {
-        bringToFront(selectedIds);
+
+      if (Object.keys(coords).length === 0) {
+        activeDragId.current = null;
+        dragStartCoords.current = {};
+        return;
       }
-    }
-  };
 
-  const handleCardDragStart = (e: React.MouseEvent, id: string) => {
-    e.stopPropagation();
-    activeDragId.current = id;
+      activeDragId.current = id;
+      dragStartMouse.current = { x: e.clientX, y: e.clientY };
+      dragStartCoords.current = coords;
+    },
+    [selectedIds, elements, bringToFront]
+  );
 
-    let targetDragIds = [...selectedIds];
-    if (!targetDragIds.includes(id)) {
-      if (e.shiftKey) {
-        targetDragIds = [...targetDragIds, id];
-        setSelectedIds(targetDragIds);
-      } else {
-        targetDragIds = [id];
-        setSelectedIds(targetDragIds);
-      }
-    }
+  const handleResizeStart = useCallback(
+    (e: PtrEvt, handle: string, id: string) => {
+      e.stopPropagation();
+      const elem = ycanvas.get(id) || elements[id];
+      if (!elem || elem.locked) return;
 
-    bringToFront(targetDragIds);
-
-    dragStartMouse.current = { x: e.clientX, y: e.clientY };
-    const coords: Record<string, { x: number; y: number }> = {};
-    targetDragIds.forEach(dragId => {
-      const elem = elements[dragId];
-      if (elem) {
-        coords[dragId] = { x: elem.x, y: elem.y };
-      }
-    });
-    dragStartCoords.current = coords;
-  };
-
-  const handleResizeStart = (e: React.MouseEvent, handle: string, id: string) => {
-    e.stopPropagation();
-    const elem = elements[id];
-    if (elem) {
+      const dims = getElementSize(elem);
       activeResizeHandle.current = { handle, id };
-      resizeStartRect.current = { x: elem.x, y: elem.y, w: elem.width || 200, h: elem.height || 100 };
+      resizeStartRect.current = { x: elem.x, y: elem.y, w: dims.width, h: dims.height };
       dragStartMouse.current = { x: e.clientX, y: e.clientY };
       if (!selectedIds.includes(id)) {
         setSelectedIds([id]);
         bringToFront([id]);
       }
-    }
-  };
+    },
+    [elements, selectedIds, bringToFront]
+  );
 
-  const handleGlobalMouseMove = (e: React.MouseEvent) => {
-    // If drawing custom connector
-    if (activeConnectorStart) {
-      const canvasX = (e.clientX - pan.x) / scale;
-      const canvasY = (e.clientY - pan.y) / scale;
-      setConnectorMousePos({ x: canvasX, y: canvasY });
-      return;
-    }
-
-    // Resize element
-    if (activeResizeHandle.current && resizeStartRect.current) {
-      const { handle, id } = activeResizeHandle.current;
-      const start = resizeStartRect.current;
-      const deltaX = (e.clientX - dragStartMouse.current.x) / scale;
-      const deltaY = (e.clientY - dragStartMouse.current.y) / scale;
-
-      let newX = start.x;
-      let newY = start.y;
-      let newW = start.w;
-      let newH = start.h;
-
-      if (handle.includes('e')) newW = Math.max(20, start.w + deltaX);
-      if (handle.includes('s')) newH = Math.max(20, start.h + deltaY);
-      if (handle.includes('w')) {
-        const mw = Math.max(20, start.w - deltaX);
-        newX = start.x + (start.w - mw);
-        newW = mw;
-      }
-      if (handle.includes('n')) {
-        const mh = Math.max(20, start.h - deltaY);
-        newY = start.y + (start.h - mh);
-        newH = mh;
+  const handleGlobalMove = useCallback(
+    (e: PtrEvt) => {
+      // If drawing custom connector
+      if (activeConnectorStart) {
+        setConnectorMousePos(clientToCanvas(e.clientX, e.clientY));
+        return;
       }
 
-      ydoc.transact(() => {
-        const current = ycanvas.get(id);
-        if (current) {
-          ycanvas.set(id, {
-            ...current,
-            x: Math.round(newX),
-            y: Math.round(newY),
-            width: Math.round(newW),
-            height: Math.round(newH)
-          });
+      // Resize element
+      if (activeResizeHandle.current && resizeStartRect.current) {
+        const { handle, id } = activeResizeHandle.current;
+        const start = resizeStartRect.current;
+        const currentScale = scaleRef.current || 1;
+        const deltaX = (e.clientX - dragStartMouse.current.x) / currentScale;
+        const deltaY = (e.clientY - dragStartMouse.current.y) / currentScale;
+
+        let newX = start.x;
+        let newY = start.y;
+        let newW = start.w;
+        let newH = start.h;
+
+        if (handle.includes('e')) newW = Math.max(20, start.w + deltaX);
+        if (handle.includes('s')) newH = Math.max(20, start.h + deltaY);
+        if (handle.includes('w')) {
+          const mw = Math.max(20, start.w - deltaX);
+          newX = start.x + (start.w - mw);
+          newW = mw;
         }
-      });
-      return;
-    }
+        if (handle.includes('n')) {
+          const mh = Math.max(20, start.h - deltaY);
+          newY = start.y + (start.h - mh);
+          newH = mh;
+        }
 
-    // If drawing marquee selection
-    if (marqueeStart) {
-      const canvasX = (e.clientX - pan.x) / scale;
-      const canvasY = (e.clientY - pan.y) / scale;
-      setMarqueeEnd({ x: canvasX, y: canvasY });
-      return;
-    }
-
-    // If dragging card(s)
-    if (activeDragId.current) {
-      const deltaX = (e.clientX - dragStartMouse.current.x) / scale;
-      const deltaY = (e.clientY - dragStartMouse.current.y) / scale;
-
-      ydoc.transact(() => {
-        Object.keys(dragStartCoords.current).forEach(id => {
-          const start = dragStartCoords.current[id];
+        ydoc.transact(() => {
           const current = ycanvas.get(id);
-          if (current && start && !current.locked) {
-            let targetX = start.x + deltaX;
-            let targetY = start.y + deltaY;
-            if (snapToGrid) {
-              targetX = Math.round(targetX / 24) * 24;
-              targetY = Math.round(targetY / 24) * 24;
-            }
+          if (current && !current.locked) {
             ycanvas.set(id, {
               ...current,
-              x: Math.round(targetX),
-              y: Math.round(targetY)
+              x: Math.round(newX),
+              y: Math.round(newY),
+              width: Math.round(newW),
+              height: Math.round(newH),
             });
           }
         });
-      });
-      return;
-    }
-
-    // Otherwise, pan canvas
-    handleMouseMove(e);
-  };
-
-  const handleGlobalMouseUp = (e: React.MouseEvent) => {
-    activeResizeHandle.current = null;
-    resizeStartRect.current = null;
-
-    // 1. If drawing custom connector
-    if (activeConnectorStart) {
-      const canvasX = (e.clientX - pan.x) / scale;
-      const canvasY = (e.clientY - pan.y) / scale;
-
-      // Find if we dropped onto any other card
-      let targetId: string | null = null;
-
-      // Check block cards first
-      blocks.forEach(block => {
-        const elem = elements[block.id];
-        if (elem && block.id !== activeConnectorStart) {
-          const w = elem.width || 260;
-          const h = elem.height || 120;
-          if (
-            canvasX >= elem.x &&
-            canvasX <= elem.x + w &&
-            canvasY >= elem.y &&
-            canvasY <= elem.y + h
-          ) {
-            targetId = block.id;
-          }
-        }
-      });
-
-      // Check other shapes if not found
-      if (!targetId) {
-        Object.values(elements).forEach(elem => {
-          if (elem && elem.id !== activeConnectorStart && elem.type !== 'connector' && elem.type !== 'frame') {
-            const w = elem.width || 200;
-            const h = elem.height || 100;
-            if (
-              canvasX >= elem.x &&
-              canvasX <= elem.x + w &&
-              canvasY >= elem.y &&
-              canvasY <= elem.y + h
-            ) {
-              targetId = elem.id;
-            }
-          }
-        });
+        return;
       }
 
-      if (targetId) {
-        const connId = `connector-${activeConnectorStart}-${targetId}`;
+      // If drawing marquee selection
+      if (marqueeStart) {
+        setMarqueeEnd(clientToCanvas(e.clientX, e.clientY));
+        return;
+      }
+
+      // If dragging element(s)
+      if (activeDragId.current) {
+        const currentScale = scaleRef.current || 1;
+        const deltaX = (e.clientX - dragStartMouse.current.x) / currentScale;
+        const deltaY = (e.clientY - dragStartMouse.current.y) / currentScale;
+
         ydoc.transact(() => {
-          ycanvas.set(connId, {
-            id: connId,
-            type: 'connector',
-            x: 0,
-            y: 0,
-            width: 0,
-            height: 0,
-            zIndex: 1,
-            rotation: 0,
-            connector: {
-              id: connId,
-              from: activeConnectorStart,
-              to: targetId as string,
-              type: 'bezier'
+          Object.keys(dragStartCoords.current).forEach((id) => {
+            const start = dragStartCoords.current[id];
+            const current = ycanvas.get(id);
+            if (current && start && !current.locked) {
+              let targetX = start.x + deltaX;
+              let targetY = start.y + deltaY;
+              if (snapToGrid) {
+                targetX = Math.round(targetX / 24) * 24;
+                targetY = Math.round(targetY / 24) * 24;
+              }
+              ycanvas.set(id, {
+                ...current,
+                x: Math.round(targetX),
+                y: Math.round(targetY),
+              });
             }
           });
         });
+        return;
       }
 
-      setActiveConnectorStart(null);
-      setConnectorMousePos(null);
-      return;
-    }
+      // Otherwise, pan canvas
+      handleMouseMove(e);
+    },
+    [activeConnectorStart, marqueeStart, snapToGrid, clientToCanvas, scaleRef, handleMouseMove]
+  );
 
-    // 2. If marquee selection
-    if (marqueeStart && marqueeEnd) {
-      const left = Math.min(marqueeStart.x, marqueeEnd.x);
-      const right = Math.max(marqueeStart.x, marqueeEnd.x);
-      const top = Math.min(marqueeStart.y, marqueeEnd.y);
-      const bottom = Math.max(marqueeStart.y, marqueeEnd.y);
+  const handleGlobalUp = useCallback(
+    (e: PtrEvt) => {
+      activeResizeHandle.current = null;
+      resizeStartRect.current = null;
 
-      const newlySelected: string[] = [];
+      // 1. If drawing custom connector
+      if (activeConnectorStart) {
+        const { x: canvasX, y: canvasY } = clientToCanvas(e.clientX, e.clientY);
 
-      // Check blocks
-      blocks.forEach(block => {
-        const elem = elements[block.id];
-        if (elem) {
-          const w = elem.width || 260;
-          const h = elem.height || 120;
+        let targetId: string | null = null;
+        let bestZ = -Infinity;
+
+        blocks.forEach((block) => {
+          const elem = visibleElements[block.id];
+          if (elem && block.id !== activeConnectorStart) {
+            const dims = getElementSize(elem);
+            if (
+              canvasX >= elem.x &&
+              canvasX <= elem.x + dims.width &&
+              canvasY >= elem.y &&
+              canvasY <= elem.y + dims.height &&
+              (elem.zIndex || 0) >= bestZ
+            ) {
+              targetId = block.id;
+              bestZ = elem.zIndex || 0;
+            }
+          }
+        });
+
+        nonBlockElements.forEach((elem) => {
+          if (
+            elem &&
+            elem.id !== activeConnectorStart &&
+            elem.type !== 'connector' &&
+            elem.type !== 'frame'
+          ) {
+            const dims = getElementSize(elem);
+            if (
+              canvasX >= elem.x &&
+              canvasX <= elem.x + dims.width &&
+              canvasY >= elem.y &&
+              canvasY <= elem.y + dims.height &&
+              (elem.zIndex || 0) >= bestZ
+            ) {
+              targetId = elem.id;
+              bestZ = elem.zIndex || 0;
+            }
+          }
+        });
+
+        if (targetId) {
+          const connId = createUniqueCanvasId(`connector-${activeConnectorStart}-${targetId}`);
+          ydoc.transact(() => {
+            ycanvas.set(connId, {
+              id: connId,
+              type: 'connector',
+              x: 0,
+              y: 0,
+              width: 0,
+              height: 0,
+              zIndex: 1,
+              rotation: 0,
+              connector: {
+                id: connId,
+                from: activeConnectorStart,
+                to: targetId as string,
+                type: 'bezier',
+              },
+            });
+          });
+        }
+
+        setActiveConnectorStart(null);
+        setConnectorMousePos(null);
+        return;
+      }
+
+      // 2. If marquee selection
+      if (marqueeStart && marqueeEnd) {
+        const left = Math.min(marqueeStart.x, marqueeEnd.x);
+        const right = Math.max(marqueeStart.x, marqueeEnd.x);
+        const top = Math.min(marqueeStart.y, marqueeEnd.y);
+        const bottom = Math.max(marqueeStart.y, marqueeEnd.y);
+
+        const newlySelected: string[] = [];
+
+        blocks.forEach((block) => {
+          const elem = visibleElements[block.id];
+          if (elem) {
+            const dims = getElementSize(elem);
+            const cardLeft = elem.x;
+            const cardRight = elem.x + dims.width;
+            const cardTop = elem.y;
+            const cardBottom = elem.y + dims.height;
+
+            const isIntersecting = !(
+              cardLeft > right ||
+              cardRight < left ||
+              cardTop > bottom ||
+              cardBottom < top
+            );
+
+            if (isIntersecting) {
+              newlySelected.push(block.id);
+            }
+          }
+        });
+
+        nonBlockElements.forEach((elem) => {
+          const dims = getElementSize(elem);
           const cardLeft = elem.x;
-          const cardRight = elem.x + w;
+          const cardRight = elem.x + dims.width;
           const cardTop = elem.y;
-          const cardBottom = elem.y + h;
+          const cardBottom = elem.y + dims.height;
 
           const isIntersecting = !(
             cardLeft > right ||
@@ -543,86 +769,88 @@ export const InfiniteCanvas: React.FC = () => {
           );
 
           if (isIntersecting) {
-            newlySelected.push(block.id);
+            newlySelected.push(elem.id);
           }
-        }
-      });
-
-      // Check non-blocks
-      nonBlockElements.forEach(elem => {
-        const w = elem.width || 200;
-        const h = elem.height || 100;
-        const cardLeft = elem.x;
-        const cardRight = elem.x + w;
-        const cardTop = elem.y;
-        const cardBottom = elem.y + h;
-
-        const isIntersecting = !(
-          cardLeft > right ||
-          cardRight < left ||
-          cardTop > bottom ||
-          cardBottom < top
-        );
-
-        if (isIntersecting) {
-          newlySelected.push(elem.id);
-        }
-      });
-
-      if (e.shiftKey) {
-        setSelectedIds(prev => {
-          const combined = new Set([...prev, ...newlySelected]);
-          return Array.from(combined);
         });
-      } else {
-        setSelectedIds(newlySelected);
+
+        if (e.shiftKey) {
+          setSelectedIds((prev) => Array.from(new Set([...prev, ...newlySelected])));
+        } else {
+          setSelectedIds(newlySelected);
+        }
+
+        setMarqueeStart(null);
+        setMarqueeEnd(null);
+        return;
       }
 
-      setMarqueeStart(null);
-      setMarqueeEnd(null);
-      return;
-    }
+      // 3. Normal pointer/mouse up
+      handleMouseUp();
+      activeDragId.current = null;
+      dragStartCoords.current = {};
+    },
+    [
+      activeConnectorStart,
+      marqueeStart,
+      marqueeEnd,
+      blocks,
+      visibleElements,
+      nonBlockElements,
+      clientToCanvas,
+      handleMouseUp,
+    ]
+  );
 
-    // 3. Normal mouse up
-    handleMouseUp();
+  const handleBackgroundDown = useCallback(
+    (e: PtrEvt) => {
+      if (e.target === e.currentTarget || (e.target as HTMLElement).classList.contains('bg-repeat')) {
+        if (e.shiftKey) {
+          const pos = clientToCanvas(e.clientX, e.clientY);
+          setMarqueeStart(pos);
+          setMarqueeEnd(pos);
+        } else {
+          setSelectedIds([]);
+          handleMouseDown(e);
+        }
+      }
+    },
+    [clientToCanvas, handleMouseDown]
+  );
+
+  const handleContainerPointerCancel = useCallback(() => {
+    activeResizeHandle.current = null;
+    resizeStartRect.current = null;
     activeDragId.current = null;
-  };
-
-  const handleBackgroundMouseDown = (e: React.MouseEvent) => {
-    if (e.target === e.currentTarget || (e.target as HTMLElement).classList.contains('bg-repeat')) {
-      if (e.shiftKey) {
-        const canvasX = (e.clientX - pan.x) / scale;
-        const canvasY = (e.clientY - pan.y) / scale;
-        setMarqueeStart({ x: canvasX, y: canvasY });
-        setMarqueeEnd({ x: canvasX, y: canvasY });
-      } else {
-        setSelectedIds([]);
-        handleMouseDown(e);
-      }
-    }
-  };
+    dragStartCoords.current = {};
+    setActiveConnectorStart(null);
+    setConnectorMousePos(null);
+    setMarqueeStart(null);
+    setMarqueeEnd(null);
+    handleMouseUp();
+  }, [handleMouseUp]);
 
   const deleteConnector = (id: string) => {
+    const elem = ycanvas.get(id);
+    if (elem?.locked) return;
     ydoc.transact(() => {
       if (ycanvas.has(id)) {
         ycanvas.delete(id);
       }
     });
+    setSelectedIds((prev) => prev.filter((item) => item !== id));
   };
 
-  const handleAddElement = (type: CanvasElement['type'], shapeType?: 'rectangle' | 'circle') => {
-    ydoc.transact(() => {
-      const id = `el-${Date.now()}`;
-
-      // Get container size to accurately find the center
+  const handleAddElement = useCallback(
+    (type: CanvasElement['type'], shapeType?: 'rectangle' | 'circle') => {
       const rect = containerRef.current?.getBoundingClientRect();
-      const containerW = rect ? rect.width : window.innerWidth;
-      const containerH = rect ? rect.height : window.innerHeight;
+      const containerW = rect && rect.width > 0 ? rect.width : window.innerWidth;
+      const containerH = rect && rect.height > 0 ? rect.height : window.innerHeight;
 
-      const cx = (-pan.x + containerW / 2) / scale;
-      const cy = (-pan.y + containerH / 2) / scale;
+      const currentPan = panRef.current;
+      const currentScale = scaleRef.current || 1;
+      const cx = (-currentPan.x + containerW / 2) / currentScale;
+      const cy = (-currentPan.y + containerH / 2) / currentScale;
 
-      // Define default dimensions
       let defaultW = 200;
       let defaultH = 100;
 
@@ -648,144 +876,238 @@ export const InfiniteCanvas: React.FC = () => {
       const spawnX = Math.round(cx - defaultW / 2);
       const spawnY = Math.round(cy - defaultH / 2);
 
-      const el: CanvasElement = {
-        id,
-        type,
-        x: spawnX,
-        y: spawnY,
-        width: defaultW,
-        height: defaultH,
-        zIndex: 20,
-        rotation: 0
-      };
-
-      if (type === 'shape') {
-        el.shapeType = shapeType || 'rectangle';
-        el.color = 'bg-white';
+      let id: string;
+      if (type === 'card') {
+        if (typeof addBlock === 'function') {
+          id = addBlock(null, 'text', '');
+        } else {
+          id = createUniqueCanvasId('block');
+          ydoc.transact(() => {
+            yblocks.insert(yblocks.length, [
+              {
+                id,
+                type: 'text',
+                content: '',
+                properties: {},
+                parentId: effectivePageId,
+              },
+            ]);
+          }, 'catnoted-local');
+        }
+      } else {
+        id = createUniqueCanvasId('el');
       }
 
-      ycanvas.set(id, el);
+      ydoc.transact(() => {
+        const el: CanvasElement = {
+          id,
+          type,
+          x: spawnX,
+          y: spawnY,
+          width: defaultW,
+          height: defaultH,
+          zIndex: 20,
+          rotation: 0,
+        };
+
+        if (type === 'card') {
+          el.blockId = id;
+        } else if (type === 'shape') {
+          el.shapeType = shapeType || 'rectangle';
+          el.color = 'bg-card';
+        }
+
+        ycanvas.set(id, el);
+      });
+
       setSelectedIds([id]);
       bringToFront([id]);
-    });
-  };
+    },
+    [containerRef, panRef, scaleRef, addBlock, effectivePageId, bringToFront]
+  );
 
-  const handleUpdateElement = (id: string, updates: Partial<CanvasElement>) => {
+  const handleUpdateElement = useCallback((id: string, updates: Partial<CanvasElement>) => {
     ydoc.transact(() => {
       const current = ycanvas.get(id);
       if (current) {
         ycanvas.set(id, { ...current, ...updates });
       }
     });
-  };
+  }, []);
 
-  // ⚡ Bolt Optimization: Memoize connector and non-block filtering into a single O(N) pass
-  const { customConnectors, nonBlockElements } = useMemo(() => {
-    const connectors: CanvasElement[] = [];
-    const nonBlocks: CanvasElement[] = [];
-    for (const el of Object.values(elements)) {
-      if (el.type === 'connector' && el.connector) {
-        connectors.push(el);
-      } else if (el.type !== 'card' && el.type !== 'connector') {
-        nonBlocks.push(el);
-      }
-    }
-    return { customConnectors: connectors, nonBlockElements: nonBlocks };
-  }, [elements]);
+  const handleToggleHelp = useCallback(() => {
+    setIsHelpActive((prev) => !prev);
+  }, []);
 
-  // ⚡ Bolt Optimization: Memoize selected element resolution
-  const selectedElements = useMemo(() =>
-    selectedIds.map(id => elements[id]).filter(Boolean),
-    [selectedIds, elements]
-  );
+  // Pre-compute pair groupings so multiple connectors between the same pair separate visually
+  const connectorPairInfo = useMemo(() => {
+    const groups = new Map<string, string[]>();
+    customConnectors.forEach((elem) => {
+      const conn = elem.connector;
+      if (!conn) return;
+      const pairKey = [conn.from, conn.to].sort().join('::');
+      const list = groups.get(pairKey) || [];
+      list.push(elem.id);
+      groups.set(pairKey, list);
+    });
+    return groups;
+  }, [customConnectors]);
 
-  const hasContent = blocks.length > 0 || nonBlockElements.length > 0 || customConnectors.length > 0;
+  const hasContent =
+    blocks.length > 0 || nonBlockElements.length > 0 || customConnectors.length > 0;
 
   return (
     <div
       ref={containerRef}
-      onMouseDown={handleBackgroundMouseDown}
-      onMouseMove={handleGlobalMouseMove}
-      onMouseUp={handleGlobalMouseUp}
-      className="h-[75vh] w-full border border-border rounded-3xl overflow-hidden bg-muted/40 shadow-inner relative cursor-grab active:cursor-grabbing select-none"
+      onPointerDown={(e) => {
+        downPointerHandledRef.current = true;
+        handleBackgroundDown(e);
+      }}
+      onMouseDown={(e) => {
+        if (downPointerHandledRef.current) {
+          downPointerHandledRef.current = false;
+          return;
+        }
+        handleBackgroundDown(e);
+      }}
+      onPointerMove={(e) => {
+        movePointerHandledRef.current = true;
+        handleGlobalMove(e);
+      }}
+      onMouseMove={(e) => {
+        if (movePointerHandledRef.current) {
+          movePointerHandledRef.current = false;
+          return;
+        }
+        handleGlobalMove(e);
+      }}
+      onPointerUp={(e) => {
+        upPointerHandledRef.current = true;
+        handleGlobalUp(e);
+      }}
+      onMouseUp={(e) => {
+        if (upPointerHandledRef.current) {
+          upPointerHandledRef.current = false;
+          return;
+        }
+        handleGlobalUp(e);
+      }}
+      onPointerCancel={handleContainerPointerCancel}
+      style={{ touchAction: 'none' }}
+      className="h-full w-full border border-border rounded-3xl overflow-hidden bg-muted/40 shadow-inner relative cursor-grab active:cursor-grabbing select-none touch-none"
     >
-      {/* Dynamic Dot Grid Background */}
-      <div 
+      {/* Single Theme-Aware Dot Grid Background */}
+      <div
+        data-testid="canvas-dot-grid"
         style={{
-          transform: `translate(${pan.x}px, ${pan.y}px)`,
+          backgroundPosition: `${pan.x}px ${pan.y}px`,
           backgroundSize: `${24 * scale}px ${24 * scale}px`,
-          backgroundImage: 'radial-gradient(#cbd5e1 1.5px, transparent 1.5px)',
+          backgroundImage:
+            'radial-gradient(hsl(var(--muted-foreground) / 0.35) 1.5px, transparent 1.5px)',
         }}
-        className="absolute inset-0 dark:opacity-30 pointer-events-none opacity-60 bg-repeat"
-      />
-      <div 
-        style={{
-          transform: `translate(${pan.x}px, ${pan.y}px)`,
-          backgroundSize: `${24 * scale}px ${24 * scale}px`,
-          backgroundImage: 'radial-gradient(#27272a 1.5px, transparent 1.5px)',
-        }}
-        className="absolute inset-0 hidden dark:block pointer-events-none opacity-50 bg-repeat"
+        className="absolute inset-0 pointer-events-none bg-repeat"
       />
 
       {!hasContent && (
         <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
           <div className="flex flex-col items-center gap-4 text-muted-foreground/60 opacity-60">
-             <div className="w-16 h-16 rounded-2xl border-2 border-dashed border-border flex items-center justify-center">
-               <svg className="w-8 h-8" fill="none" stroke="currentColor" strokeWidth="1.5" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" /></svg>
-             </div>
-             <p className="text-sm font-medium tracking-wide">Canvas is empty</p>
+            <div className="w-16 h-16 rounded-2xl border-2 border-dashed border-border flex items-center justify-center">
+              <svg
+                className="w-8 h-8"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                viewBox="0 0 24 24"
+              >
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+              </svg>
+            </div>
+            <p className="text-sm font-medium tracking-wide">Canvas is empty</p>
           </div>
         </div>
       )}
 
       {/* Infinite Canvas Content Viewport */}
       <div style={transformStyle} className="absolute inset-0 pointer-events-none">
-        
         {/* Draw Custom User-dragged Connectors */}
-        {customConnectors.map(elem => {
+        {customConnectors.map((elem) => {
           const conn = elem.connector;
           if (!conn) return null;
-          const sourceElem = elements[conn.from];
-          const targetElem = elements[conn.to];
+          const sourceElem = visibleElements[conn.from];
+          const targetElem = visibleElements[conn.to];
 
-          let startX = 0, startY = 0, endX = 0, endY = 0;
+          let startX = 0,
+            startY = 0,
+            endX = 0,
+            endY = 0;
           let isBroken = false;
           let labelText = conn.label || '';
 
           if (sourceElem && targetElem) {
-            const sourceW = sourceElem.width || (sourceElem.type === 'card' ? 240 : (sourceElem.type === 'frame' ? 400 : 200));
-            const sourceH = sourceElem.height || (sourceElem.type === 'card' ? 120 : (sourceElem.type === 'frame' ? 300 : 100));
-            const targetW = targetElem.width || (targetElem.type === 'card' ? 240 : (targetElem.type === 'frame' ? 400 : 200));
-            const targetH = targetElem.height || (targetElem.type === 'card' ? 120 : (targetElem.type === 'frame' ? 300 : 100));
+            const sourceDims = getElementSize(sourceElem);
+            const targetDims = getElementSize(targetElem);
 
-            const sourceCx = sourceElem.x + sourceW / 2;
-            const sourceCy = sourceElem.y + sourceH / 2;
-            const targetCx = targetElem.x + targetW / 2;
-            const targetCy = targetElem.y + targetH / 2;
+            const sourceCx = sourceElem.x + sourceDims.width / 2;
+            const sourceCy = sourceElem.y + sourceDims.height / 2;
+            const targetCx = targetElem.x + targetDims.width / 2;
+            const targetCy = targetElem.y + targetDims.height / 2;
 
-            const startPt = getIntersectionPoint(sourceCx, sourceCy, targetCx, targetCy, sourceElem.x, sourceElem.y, sourceW, sourceH);
-            const endPt = getIntersectionPoint(targetCx, targetCy, sourceCx, sourceCy, targetElem.x, targetElem.y, targetW, targetH);
+            const startPt = getIntersectionPoint(
+              sourceCx,
+              sourceCy,
+              targetCx,
+              targetCy,
+              sourceElem.x,
+              sourceElem.y,
+              sourceDims.width,
+              sourceDims.height
+            );
+            const endPt = getIntersectionPoint(
+              targetCx,
+              targetCy,
+              sourceCx,
+              sourceCy,
+              targetElem.x,
+              targetElem.y,
+              targetDims.width,
+              targetDims.height
+            );
 
             startX = startPt.x;
             startY = startPt.y;
             endX = endPt.x;
             endY = endPt.y;
+
+            // Visually separate parallel connectors between the same pair
+            const pairKey = [conn.from, conn.to].sort().join('::');
+            const pairGroup = connectorPairInfo.get(pairKey) || [];
+            if (pairGroup.length > 1) {
+              const idx = pairGroup.indexOf(elem.id);
+              const offset = (idx - (pairGroup.length - 1) / 2) * 20;
+              const ldx = endX - startX;
+              const ldy = endY - startY;
+              const len = Math.hypot(ldx, ldy) || 1;
+              const nx = -ldy / len;
+              const ny = ldx / len;
+              startX += nx * offset;
+              startY += ny * offset;
+              endX += nx * offset;
+              endY += ny * offset;
+            }
           } else {
             isBroken = true;
             labelText = labelText ? `${labelText} (Broken)` : 'Broken Connection';
 
             if (sourceElem) {
-              const sourceW = sourceElem.width || (sourceElem.type === 'card' ? 240 : (sourceElem.type === 'frame' ? 400 : 200));
-              const sourceH = sourceElem.height || (sourceElem.type === 'card' ? 120 : (sourceElem.type === 'frame' ? 300 : 100));
-              startX = sourceElem.x + sourceW / 2;
-              startY = sourceElem.y + sourceH / 2;
+              const sourceDims = getElementSize(sourceElem);
+              startX = sourceElem.x + sourceDims.width / 2;
+              startY = sourceElem.y + sourceDims.height / 2;
               endX = startX + 150;
               endY = startY + 100;
             } else if (targetElem) {
-              const targetW = targetElem.width || (targetElem.type === 'card' ? 240 : (targetElem.type === 'frame' ? 400 : 200));
-              const targetH = targetElem.height || (targetElem.type === 'card' ? 120 : (targetElem.type === 'frame' ? 300 : 100));
-              endX = targetElem.x + targetW / 2;
-              endY = targetElem.y + targetH / 2;
+              const targetDims = getElementSize(targetElem);
+              endX = targetElem.x + targetDims.width / 2;
+              endY = targetElem.y + targetDims.height / 2;
               startX = endX - 150;
               startY = endY - 100;
             } else {
@@ -810,7 +1132,9 @@ export const InfiniteCanvas: React.FC = () => {
                 type={conn.type}
                 arrowStart={conn.arrowStart}
                 arrowEnd={conn.arrowEnd}
-                color={conn.color}
+                color={conn.color || elem.color}
+                borderStyle={elem.borderStyle}
+                opacity={elem.opacity}
                 isBroken={isBroken}
                 isSelected={selectedIds.includes(elem.id)}
                 onClick={(e) => {
@@ -819,63 +1143,69 @@ export const InfiniteCanvas: React.FC = () => {
                 forceShowLabel={selectedIds.includes(elem.id) || activeDragId.current !== null}
               />
               {/* Floating connector delete trigger */}
-              <div
-                style={{
-                  left: midX,
-                  top: midY,
-                  transform: 'translate(-50%, -50%)',
-                }}
-                className="absolute pointer-events-auto z-30"
-              >
-                <button
-                  onClick={() => deleteConnector(elem.id)}
-                  className="w-5 h-5 rounded-full bg-destructive hover:bg-destructive/90 border border-background flex items-center justify-center text-white text-[10px] shadow-sm cursor-pointer transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive"
-                  title="Delete Connection"
-                  aria-label="Delete this connection line"
-                  type="button"
+              {!elem.locked && (
+                <div
+                  style={{
+                    left: midX,
+                    top: midY,
+                    transform: 'translate(-50%, -50%)',
+                  }}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  className="absolute pointer-events-auto z-30"
                 >
-                  <Trash2 className="w-3 h-3" />
-                </button>
-              </div>
+                  <button
+                    onClick={() => deleteConnector(elem.id)}
+                    className="w-5 h-5 rounded-full bg-danger hover:bg-danger/90 border border-background flex items-center justify-center text-white text-[10px] shadow-sm cursor-pointer transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger"
+                    title="Delete Connection"
+                    aria-label="Delete this connection line"
+                    type="button"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
             </React.Fragment>
           );
         })}
 
         {/* Temporary connector being drawn by the user */}
-        {activeConnectorStart && connectorMousePos && (() => {
-          const sourceElem = elements[activeConnectorStart];
-          if (!sourceElem) return null;
-          const sourceW = sourceElem.width || (sourceElem.type === 'card' ? 240 : (sourceElem.type === 'frame' ? 400 : 200));
-          const sourceH = sourceElem.height || (sourceElem.type === 'card' ? 120 : (sourceElem.type === 'frame' ? 300 : 100));
-          const sourceCx = sourceElem.x + sourceW / 2;
-          const sourceCy = sourceElem.y + sourceH / 2;
+        {activeConnectorStart &&
+          connectorMousePos &&
+          (() => {
+            const sourceElem = visibleElements[activeConnectorStart];
+            if (!sourceElem) return null;
+            const sourceDims = getElementSize(sourceElem);
+            const sourceCx = sourceElem.x + sourceDims.width / 2;
+            const sourceCy = sourceElem.y + sourceDims.height / 2;
 
-          const start = getIntersectionPoint(
-            sourceCx,
-            sourceCy,
-            connectorMousePos.x,
-            connectorMousePos.y,
-            sourceElem.x,
-            sourceElem.y,
-            sourceW,
-            sourceH
-          );
+            const start = getIntersectionPoint(
+              sourceCx,
+              sourceCy,
+              connectorMousePos.x,
+              connectorMousePos.y,
+              sourceElem.x,
+              sourceElem.y,
+              sourceDims.width,
+              sourceDims.height
+            );
 
-          return (
-            <ConnectorLine
-              startX={start.x}
-              startY={start.y}
-              endX={connectorMousePos.x}
-              endY={connectorMousePos.y}
-              label="Connecting..."
-              forceShowLabel
-            />
-          );
-        })()}
+            return (
+              <ConnectorLine
+                startX={start.x}
+                startY={start.y}
+                endX={connectorMousePos.x}
+                endY={connectorMousePos.y}
+                label="Connecting..."
+                forceShowLabel
+              />
+            );
+          })()}
 
         {/* Selection Marquee Box */}
         {marqueeStart && marqueeEnd && (
           <div
+            data-testid="canvas-marquee"
             style={{
               left: Math.min(marqueeStart.x, marqueeEnd.x),
               top: Math.min(marqueeStart.y, marqueeEnd.y),
@@ -887,8 +1217,11 @@ export const InfiniteCanvas: React.FC = () => {
         )}
 
         {/* Draw Non-Block Elements (Notes, Shapes, Frames) */}
-        {nonBlockElements.map(elem => (
-          <div key={elem.id} className={isSpacePan ? "pointer-events-none" : "pointer-events-auto"}>
+        {nonBlockElements.map((elem) => (
+          <div
+            key={elem.id}
+            className={isSpacePan ? 'pointer-events-none' : 'pointer-events-auto'}
+          >
             <GenericShape
               element={elem}
               isSelected={selectedIds.includes(elem.id)}
@@ -902,16 +1235,21 @@ export const InfiniteCanvas: React.FC = () => {
         ))}
 
         {/* Draw Draggable Cards */}
-        {blocks.map(block => {
-          const elem = elements[block.id];
+        {blocks.map((block) => {
+          const elem = visibleElements[block.id];
           if (!elem) return null;
 
           return (
-            <div key={block.id} className={isSpacePan ? "pointer-events-none" : "pointer-events-auto"}>
+            <div
+              key={block.id}
+              className={isSpacePan ? 'pointer-events-none' : 'pointer-events-auto'}
+            >
               <CanvasCard
                 block={block}
                 canvasElem={elem}
+                activePage={effectivePageId}
                 onDragStart={handleCardDragStart}
+                onResizeStart={handleResizeStart}
                 onStartConnector={handleStartConnector}
                 isSelected={selectedIds.includes(block.id)}
                 onSelectToggle={handleSelectToggle}
@@ -923,65 +1261,80 @@ export const InfiniteCanvas: React.FC = () => {
 
       <CanvasToolbar
         onAddElement={handleAddElement}
-        onToggleHelp={() => setIsHelpActive(prev => !prev)}
+        onToggleHelp={handleToggleHelp}
         isHelpActive={isHelpActive}
       />
 
       <CanvasProperties
         selectedElements={selectedElements}
         onUpdateElement={handleUpdateElement}
-        elements={elements}
+        elements={visibleElements}
       />
 
-      {/* Minimap Navigation Widget */}
-      <div className="absolute bottom-6 right-6 z-40">
+      {/* Minimap Navigation Widget (positioned clear of bottom-right FAB and CanvasProperties) */}
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
+        className="absolute bottom-24 right-4 xl:bottom-6 xl:right-24 z-40"
+      >
         <Minimap
-          elements={elements}
+          elements={visibleElements}
           pan={pan}
           scale={scale}
           onPanChange={setPan}
+          viewportWidth={viewportSize.width}
+          viewportHeight={viewportSize.height}
         />
       </div>
 
-      {/* Floating Zoom Controls */}
-      <div className="absolute bottom-6 left-6 z-40 bg-card/80 backdrop-blur-md border border-border/50 rounded-2xl px-3 py-2 flex items-center gap-2 shadow-lg shadow-black/5">
+      {/* Floating Zoom Controls (top-left on mobile/tablet, bottom-left on xl desktop) */}
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
+        className="absolute top-3 left-3 sm:top-4 sm:left-4 xl:top-auto xl:bottom-6 xl:left-6 z-40 bg-card/85 backdrop-blur-md border border-border/50 rounded-2xl px-2.5 sm:px-3 py-1.5 sm:py-2 flex items-center gap-1.5 sm:gap-2 shadow-lg shadow-black/5"
+      >
         <button
-          onClick={() => setSnapToGrid(prev => !prev)}
-          className={`px-2 py-0.5 rounded-lg transition-colors text-[10px] font-mono font-semibold ${snapToGrid ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-primary hover:bg-muted'}`}
+          onClick={() => setSnapToGrid((prev) => !prev)}
+          className={`px-2 py-0.5 rounded-lg transition-colors text-[10px] font-mono font-semibold ${
+            snapToGrid
+              ? 'bg-primary text-primary-foreground'
+              : 'text-muted-foreground hover:text-primary hover:bg-muted'
+          }`}
           title="Toggle Grid Snap (Shift+G)"
           aria-label="Toggle Grid Snap"
           type="button"
         >
           Grid Snap
         </button>
-        <div className="w-[1px] h-4 bg-border mx-1" />
+        <div className="w-[1px] h-4 bg-border mx-0.5 sm:mx-1" />
         <button
-          onClick={() => setScale((s: number) => Math.max(0.3, s - 0.1))}
+          onClick={() => zoomToCenter((s: number) => Math.max(0.1, Number((s - 0.1).toFixed(2))))}
           className="p-1 hover:bg-muted rounded-lg text-muted-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary transition-colors"
           title="Zoom Out"
           aria-label="Zoom Out"
           type="button"
         >
-          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M19.5 12h-15" /></svg>
+          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 12h-15" />
+          </svg>
         </button>
-        <span className="text-xs font-mono font-semibold text-foreground/80 min-w-[3.5rem] text-center">
+        <span className="text-xs font-mono font-semibold text-foreground/80 min-w-[3.25rem] text-center">
           {Math.round(scale * 100)}%
         </span>
         <button
-          onClick={() => setScale((s: number) => Math.min(2.5, s + 0.1))}
+          onClick={() => zoomToCenter((s: number) => Math.min(5.0, Number((s + 0.1).toFixed(2))))}
           className="p-1 hover:bg-muted rounded-lg text-muted-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary transition-colors"
           title="Zoom In"
           aria-label="Zoom In"
           type="button"
         >
-          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" /></svg>
+          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+          </svg>
         </button>
-        <div className="w-[1px] h-4 bg-border mx-1" />
+        <div className="w-[1px] h-4 bg-border mx-0.5 sm:mx-1" />
         <button
-          onClick={() => {
-            setPan({ x: 100, y: 100 });
-            setScale(1);
-          }}
+          onClick={resetViewport}
           className="px-2 py-0.5 hover:bg-muted rounded-lg text-muted-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary transition-colors text-[10px] font-mono font-semibold"
           title="Reset Viewport"
           aria-label="Reset Viewport"
@@ -993,7 +1346,11 @@ export const InfiniteCanvas: React.FC = () => {
 
       {/* Help & Shortcuts Overlay */}
       {isHelpActive && (
-        <div className="absolute top-6 left-6 z-50 max-w-sm bg-card/95 backdrop-blur-md border border-border rounded-2xl p-5 shadow-2xl animate-in fade-in slide-in-from-left-4 duration-200 select-text">
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+          className="absolute top-16 left-3 right-3 sm:right-auto sm:left-4 xl:top-6 xl:left-6 z-50 sm:max-w-sm bg-card/95 backdrop-blur-md border border-border rounded-2xl p-5 shadow-2xl animate-in fade-in slide-in-from-left-4 duration-200 select-text"
+        >
           <div className="flex items-center justify-between border-b border-border pb-2.5 mb-3.5">
             <h3 className="text-sm font-bold text-foreground flex items-center gap-1.5">
               <span>💡</span> Help & Shortcuts
@@ -1010,7 +1367,9 @@ export const InfiniteCanvas: React.FC = () => {
           <div className="flex flex-col gap-3.5 overflow-y-auto max-h-[50vh] text-xs">
             {/* Controls */}
             <div>
-              <h4 className="font-semibold text-foreground/90 mb-1.5 uppercase tracking-wider text-[10px]">Controls & Actions</h4>
+              <h4 className="font-semibold text-foreground/90 mb-1.5 uppercase tracking-wider text-[10px]">
+                Controls & Actions
+              </h4>
               <ul className="space-y-1 text-muted-foreground">
                 <li className="flex justify-between items-center gap-2">
                   <span>Pan Canvas</span>
@@ -1040,30 +1399,44 @@ export const InfiniteCanvas: React.FC = () => {
             </div>
             {/* Creation Shortcuts */}
             <div>
-              <h4 className="font-semibold text-foreground/90 mb-1.5 uppercase tracking-wider text-[10px]">Toolbar Shortcuts</h4>
+              <h4 className="font-semibold text-foreground/90 mb-1.5 uppercase tracking-wider text-[10px]">
+                Toolbar Shortcuts
+              </h4>
               <div className="grid grid-cols-2 gap-2 text-muted-foreground">
                 <div className="flex items-center gap-1.5">
-                  <kbd className="px-1.5 py-0.5 bg-muted border border-border rounded text-[10px] font-mono font-bold text-foreground">C</kbd>
+                  <kbd className="px-1.5 py-0.5 bg-muted border border-border rounded text-[10px] font-mono font-bold text-foreground">
+                    C
+                  </kbd>
                   <span>Add Card</span>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <kbd className="px-1.5 py-0.5 bg-muted border border-border rounded text-[10px] font-mono font-bold text-foreground">R</kbd>
+                  <kbd className="px-1.5 py-0.5 bg-muted border border-border rounded text-[10px] font-mono font-bold text-foreground">
+                    R
+                  </kbd>
                   <span>Add Rectangle</span>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <kbd className="px-1.5 py-0.5 bg-muted border border-border rounded text-[10px] font-mono font-bold text-foreground">E / O</kbd>
+                  <kbd className="px-1.5 py-0.5 bg-muted border border-border rounded text-[10px] font-mono font-bold text-foreground">
+                    E / O
+                  </kbd>
                   <span>Add Ellipse</span>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <kbd className="px-1.5 py-0.5 bg-muted border border-border rounded text-[10px] font-mono font-bold text-foreground">T</kbd>
+                  <kbd className="px-1.5 py-0.5 bg-muted border border-border rounded text-[10px] font-mono font-bold text-foreground">
+                    T
+                  </kbd>
                   <span>Add Text Note</span>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <kbd className="px-1.5 py-0.5 bg-muted border border-border rounded text-[10px] font-mono font-bold text-foreground">F</kbd>
+                  <kbd className="px-1.5 py-0.5 bg-muted border border-border rounded text-[10px] font-mono font-bold text-foreground">
+                    F
+                  </kbd>
                   <span>Add Frame</span>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <kbd className="px-1.5 py-0.5 bg-muted border border-border rounded text-[10px] font-mono font-bold text-foreground">Shift + G</kbd>
+                  <kbd className="px-1.5 py-0.5 bg-muted border border-border rounded text-[10px] font-mono font-bold text-foreground">
+                    Shift + G
+                  </kbd>
                   <span>Grid Snap</span>
                 </div>
               </div>
@@ -1074,7 +1447,11 @@ export const InfiniteCanvas: React.FC = () => {
 
       {/* Undo Toast Banner */}
       {undoToast && (
-        <div className="absolute top-6 left-1/2 -translate-x-1/2 z-50 bg-primary text-primary-foreground border border-border/40 rounded-2xl px-4 py-3 flex items-center gap-4 shadow-2xl animate-in slide-in-from-top-4 duration-300 max-w-sm">
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+          className="absolute top-16 sm:top-4 left-1/2 -translate-x-1/2 z-50 bg-primary text-primary-foreground border border-border/40 rounded-2xl px-4 py-3 flex items-center gap-4 shadow-2xl animate-in slide-in-from-top-4 duration-300 max-w-sm"
+        >
           <div className="flex-1 text-xs font-medium">
             Deleted {undoToast.elements.length} element(s).
           </div>
@@ -1084,7 +1461,7 @@ export const InfiniteCanvas: React.FC = () => {
                 if (undoToast.blocks.length > 0) {
                   yblocks.insert(yblocks.length, undoToast.blocks);
                 }
-                undoToast.elements.forEach(el => {
+                undoToast.elements.forEach((el) => {
                   ycanvas.set(el.id, el);
                 });
               });

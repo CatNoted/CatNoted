@@ -83,11 +83,12 @@ describe('requestLlmWidget', () => {
       ]
     };
     (global.fetch as any).mockResolvedValueOnce({
+      ok: true,
       json: vi.fn().mockResolvedValueOnce(mockResponse)
     });
 
     const config: LLMConfig = {
-      provider: 'gemini',
+      provider: 'openai',
       apiKey: 'test-api-key'
     };
 

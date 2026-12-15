@@ -98,7 +98,7 @@ describe('ConnectorLine Component Tests', () => {
     document.body.removeChild(container);
   });
 
-  it('should apply start and end arrowheads when configured', async () => {
+  it('should apply scoped start and end arrowheads when configured', async () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
 
@@ -116,16 +116,102 @@ describe('ConnectorLine Component Tests', () => {
       );
     });
 
+    const arrowMarker = container.querySelector('marker[id^="arrow-"]');
+    expect(arrowMarker).not.toBeNull();
+    const markerId = arrowMarker?.getAttribute('id');
+
     const paths = container.querySelectorAll('path');
     let hasMarkers = false;
-    paths.forEach(p => {
+    paths.forEach((p) => {
       const markerStart = p.getAttribute('marker-start');
       const markerEnd = p.getAttribute('marker-end');
-      if (markerStart === 'url(#arrow)' && markerEnd === 'url(#arrow)') {
+      if (markerStart === `url(#${markerId})` && markerEnd === `url(#${markerId})`) {
         hasMarkers = true;
       }
     });
     expect(hasMarkers).toBe(true);
+
+    document.body.removeChild(container);
+  });
+
+  it('should scope marker IDs uniquely across multiple ConnectorLine instances', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+
+    await act(async () => {
+      const root = createRoot(container);
+      root.render(
+        <>
+          <ConnectorLine startX={0} startY={0} endX={100} endY={0} arrowEnd color="#3b82f6" />
+          <ConnectorLine startX={0} startY={50} endX={100} endY={50} arrowEnd color="#10b981" />
+        </>
+      );
+    });
+
+    const markers = Array.from(container.querySelectorAll('marker[id^="arrow-"]')).map((m) =>
+      m.getAttribute('id')
+    );
+    expect(markers).toHaveLength(2);
+    expect(markers[0]).not.toBe(markers[1]);
+
+    document.body.removeChild(container);
+  });
+
+  it('should compute sign-aware leftward Bezier control points when endX < startX', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+
+    await act(async () => {
+      const root = createRoot(container);
+      root.render(<ConnectorLine startX={400} startY={100} endX={100} endY={120} type="bezier" />);
+    });
+
+    const mainPath = container.querySelector('path[stroke="transparent"]');
+    const d = mainPath?.getAttribute('d') || '';
+    // dx = (100 - 400) * 0.6 = -180 -> C 220 100, 280 120, 100 120
+    expect(d).toBe('M 400 100 C 220 100, 280 120, 100 120');
+
+    document.body.removeChild(container);
+  });
+
+  it('should use high-contrast danger styles for broken connectors and support borderStyle and opacity', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+
+    await act(async () => {
+      const root = createRoot(container);
+      root.render(
+        <>
+          <ConnectorLine
+            startX={10}
+            startY={10}
+            endX={150}
+            endY={100}
+            isBroken={true}
+            arrowEnd={true}
+            label="Broken Connection"
+          />
+          <ConnectorLine
+            startX={20}
+            startY={20}
+            endX={200}
+            endY={20}
+            color="#3b82f6"
+            borderStyle="dashed"
+            opacity={0.5}
+          />
+        </>
+      );
+    });
+
+    const brokenMarkerPath = container.querySelector('marker[id^="broken-arrow-"] path');
+    expect(brokenMarkerPath?.getAttribute('class')).toContain('fill-danger');
+
+    const svgs = container.querySelectorAll('svg');
+    expect(svgs[1].style.opacity).toBe('0.5');
+
+    const dashedPath = svgs[1].querySelector('path[stroke="#3b82f6"]');
+    expect(dashedPath?.getAttribute('stroke-dasharray')).toBe('6,4');
 
     document.body.removeChild(container);
   });
