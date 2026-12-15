@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
-import { useDocumentStore } from '../store.js';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { useDocumentStore, yblocks } from '../store.js';
 import { Link2, Trash2, RotateCcw, ChevronDown } from 'lucide-react';
 
-interface EmbedBlockProps {
+export interface EmbedBlockProps {
   id: string;
   refPageId?: string;
   activePage: string;
@@ -17,55 +17,156 @@ export const EmbedBlock: React.FC<EmbedBlockProps> = ({
   onUpdateProps,
   onDelete,
 }) => {
-  const { blocks: rootBlocks } = useDocumentStore('root-doc-node');
-  const { pages: metaPages } = useDocumentStore();
+  const effectiveActivePage = activePage || 'root-doc-node';
+  const { allBlocks, pages: metaPages, deletedPages } = useDocumentStore(effectiveActivePage);
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
+  const dropdownRef = useRef<HTMLDivElement>(null);
 
-  // Extract combined list of pages from both metadata and root document's wiki-links
-  const embeddablePages = React.useMemo(() => {
+  // Close dropdown on outside click or Escape key
+  useEffect(() => {
+    if (!isDropdownOpen) return;
+
+    const handleClickOutside = (event: MouseEvent) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
+        setIsDropdownOpen(false);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsDropdownOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('click', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('click', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isDropdownOpen]);
+
+  // Scan ALL workspace blocks (fallback to yblocks if allBlocks hasn't settled yet)
+  const workspaceBlocks = useMemo(() => {
+    if (allBlocks.length > 0) return allBlocks;
+    const raw = yblocks.toArray();
+    if (raw.length === 0) return allBlocks;
+    const deletedSet = new Set(deletedPages.map((p) => p.id));
+    return raw.filter((b) => b && b.id && !deletedSet.has(b.parentId || 'root-doc-node'));
+  }, [allBlocks, deletedPages]);
+
+  // Extract combined list of pages from metadata and all workspace wiki-links
+  const embeddablePages = useMemo(() => {
     const list: Array<{ id: string; title: string; icon?: string }> = [];
     const seenIds = new Set<string>();
+    const knownTitlesLower = new Set<string>();
+    const deletedIds = new Set<string>();
+    const deletedTitlesLower = new Set<string>();
+
+    deletedPages.forEach((p) => {
+      if (p.id) deletedIds.add(p.id);
+      if (p.title) deletedTitlesLower.add(p.title.trim().toLowerCase());
+    });
 
     // We can embed the Root Note (root-doc-node) if the activePage is not root-doc-node
-    if (activePage !== 'root-doc-node') {
+    if (effectiveActivePage !== 'root-doc-node' && !deletedIds.has('root-doc-node')) {
       list.push({ id: 'root-doc-node', title: 'Root Note', icon: '📄' });
       seenIds.add('root-doc-node');
+      knownTitlesLower.add('root note');
     }
 
     // Include pages from metadata (ypages)
     if (metaPages) {
       metaPages.forEach((p) => {
-        if (p.id !== activePage && !seenIds.has(p.id)) {
+        if (p.id !== effectiveActivePage && !seenIds.has(p.id)) {
           list.push({ id: p.id, title: p.title, icon: p.icon || '📄' });
           seenIds.add(p.id);
+          if (p.title) knownTitlesLower.add(p.title.trim().toLowerCase());
         }
       });
     }
 
-    // Include pages from root document wiki links
-    if (rootBlocks) {
-      rootBlocks.forEach((block) => {
-        const matches = [...block.content.matchAll(/\[\[(.*?)\]\]/g)];
-        matches.forEach((match) => {
-          const title = match[1]?.trim();
-          if (title) {
-            const id = `page-${title.toLowerCase().replace(/\s+/g, '-')}`;
-            if (id !== activePage && !seenIds.has(id)) {
-              list.push({ id, title, icon: '📄' });
-              seenIds.add(id);
-            }
-          }
-        });
-      });
-    }
+    // Include pages from wiki-links across ALL workspace blocks
+    const linkRegex = /\[\[((?:[^[\]\r\n]|\[[^[\]\r\n]*\])+)\]\]/g;
+    workspaceBlocks.forEach((block) => {
+      if (!block.content) return;
+      linkRegex.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = linkRegex.exec(block.content)) !== null) {
+        const rawInner = match[1];
+        const pipeIndex = rawInner.indexOf('|');
+        const targetPart = pipeIndex !== -1 ? rawInner.slice(0, pipeIndex) : rawInner;
+        const title = targetPart.replace(/[[\]]/g, '').trim();
+        if (!title) continue;
+
+        const lowerTitle = title.toLowerCase();
+        const id = `page-${lowerTitle.replace(/\s+/g, '-')}`;
+        if (
+          id !== effectiveActivePage &&
+          !seenIds.has(id) &&
+          !knownTitlesLower.has(lowerTitle) &&
+          !deletedIds.has(id) &&
+          !deletedTitlesLower.has(lowerTitle)
+        ) {
+          list.push({ id, title, icon: '📄' });
+          seenIds.add(id);
+          knownTitlesLower.add(lowerTitle);
+        }
+      }
+    });
 
     return list;
-  }, [rootBlocks, metaPages, activePage]);
+  }, [workspaceBlocks, metaPages, deletedPages, effectiveActivePage]);
 
-  // If a target page is selected, fetch its blocks and metadata reactively
-  const targetStore = useDocumentStore(refPageId || 'dummy-non-existent-id');
-  const targetBlocks = refPageId ? targetStore.blocks : [];
-  const targetPageMeta = refPageId ? targetStore.pageMeta : null;
+  // Resolve target blocks & metadata reactively from workspace state (never call useDocumentStore('dummy-non-existent-id'))
+  const targetPageMeta = useMemo(() => {
+    if (!refPageId) return null;
+    return metaPages.find((p) => p.id === refPageId) ?? null;
+  }, [refPageId, metaPages]);
+
+  const targetBlocks = useMemo(() => {
+    if (!refPageId) return [];
+    return workspaceBlocks.filter((b) => (b.parentId || 'root-doc-node') === refPageId);
+  }, [refPageId, workspaceBlocks]);
+
+  // Find the target title and content blocks
+  const targetTitle = useMemo(() => {
+    return (
+      targetPageMeta?.title ||
+      targetBlocks.find((b) => b.type === 'heading' && b.properties?.level === 1)?.content ||
+      (refPageId === 'root-doc-node' ? 'Root Note' : 'Untitled Document')
+    );
+  }, [targetPageMeta?.title, targetBlocks, refPageId]);
+
+  const targetIcon = targetPageMeta?.icon || '📄';
+
+  // Filter out the main H1 block at index 0 from the preview to avoid repeating the page title
+  const filteredBlocksForPreview = useMemo(() => {
+    const result = [];
+    for (let i = 0; i < targetBlocks.length; i++) {
+      const b = targetBlocks[i];
+      if (!(i === 0 && b.type === 'heading' && b.properties?.level === 1)) {
+        result.push(b);
+        if (result.length === 5) break;
+      }
+    }
+    return result;
+  }, [targetBlocks]);
+
+  // Precompute contiguous ordered-list numbers so consecutive ordered blocks number 1, 2, 3...
+  const previewItems = useMemo(() => {
+    let orderedNumber = 0;
+    return filteredBlocksForPreview.map((block) => {
+      if (block.type === 'ordered') {
+        orderedNumber += 1;
+        return { block, orderedNumber };
+      }
+      orderedNumber = 0;
+      return { block, orderedNumber: 0 };
+    });
+  }, [filteredBlocksForPreview]);
 
   const handleSelectPage = (pageId: string) => {
     onUpdateProps({ refPageId: pageId });
@@ -91,10 +192,12 @@ export const EmbedBlock: React.FC<EmbedBlockProps> = ({
             </p>
           </div>
 
-          <div className="relative">
+          <div className="relative" ref={dropdownRef}>
             <button
               type="button"
-              onClick={() => setIsDropdownOpen(!isDropdownOpen)}
+              onClick={() => setIsDropdownOpen((open) => !open)}
+              aria-expanded={isDropdownOpen}
+              aria-haspopup="listbox"
               className="px-3 py-1.5 bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-medium rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer shadow-sm"
             >
               <span>Choose Page</span>
@@ -102,12 +205,18 @@ export const EmbedBlock: React.FC<EmbedBlockProps> = ({
             </button>
 
             {isDropdownOpen && (
-              <div className="absolute right-0 mt-1.5 w-60 bg-card border border-border rounded-xl shadow-xl z-50 py-1 text-xs max-h-52 overflow-y-auto">
+              <div
+                role="listbox"
+                aria-label="Available pages to embed"
+                className="absolute right-0 mt-1.5 w-60 bg-card border border-border rounded-xl shadow-xl z-50 py-1 text-xs max-h-52 overflow-y-auto"
+              >
                 {embeddablePages.length > 0 ? (
                   embeddablePages.map((page) => (
                     <button
                       key={page.id}
                       type="button"
+                      role="option"
+                      aria-selected={false}
                       onClick={() => handleSelectPage(page.id)}
                       className="w-full px-3 py-2 text-left hover:bg-muted text-foreground flex items-center gap-2 min-w-0"
                     >
@@ -129,6 +238,7 @@ export const EmbedBlock: React.FC<EmbedBlockProps> = ({
             onClick={onDelete}
             className="p-1.5 text-muted-foreground hover:text-destructive hover:bg-muted rounded-lg transition-colors ml-1"
             title="Delete block"
+            aria-label="Delete block"
           >
             <Trash2 className="w-4 h-4" />
           </button>
@@ -136,27 +246,6 @@ export const EmbedBlock: React.FC<EmbedBlockProps> = ({
       </div>
     );
   }
-
-  // Find the target title and content blocks
-  const targetTitle = React.useMemo(() => {
-    return targetPageMeta?.title || targetBlocks.find(b => b.type === 'heading' && b.properties?.level === 1)?.content || 'Untitled Document';
-  }, [targetPageMeta?.title, targetBlocks]);
-
-  const targetIcon = targetPageMeta?.icon || '📄';
-
-  // Filter out the main H1 block at index 0 from the preview to avoid repeating the page title
-  // ⚡ Bolt Optimization: Use a single-pass loop with early break instead of O(N) filter().slice()
-  const filteredBlocksForPreview = React.useMemo(() => {
-    const result = [];
-    for (let i = 0; i < targetBlocks.length; i++) {
-      const b = targetBlocks[i];
-      if (!(i === 0 && b.type === 'heading' && b.properties?.level === 1)) {
-        result.push(b);
-        if (result.length === 5) break;
-      }
-    }
-    return result;
-  }, [targetBlocks]);
 
   return (
     <div className="group/embed relative w-full my-4 border border-border/80 bg-muted/30 hover:bg-muted/60 rounded-2xl p-4 transition-all">
@@ -172,7 +261,7 @@ export const EmbedBlock: React.FC<EmbedBlockProps> = ({
           </span>
         </div>
 
-        <div className="flex items-center gap-1 opacity-0 group-hover/embed:opacity-100 focus-within:opacity-100 transition-opacity ml-2 shrink-0">
+        <div className="flex items-center gap-1 opacity-100 md:opacity-0 md:group-hover/embed:opacity-100 focus-within:opacity-100 transition-opacity ml-2 shrink-0">
           <button
             type="button"
             onClick={handleReset}
@@ -196,9 +285,8 @@ export const EmbedBlock: React.FC<EmbedBlockProps> = ({
 
       {/* Main Preview Content */}
       <div className="space-y-2 text-xs leading-relaxed text-muted-foreground pointer-events-none select-none">
-        {filteredBlocksForPreview.length > 0 ? (
-          filteredBlocksForPreview.map((block) => {
-            // Render styled simple previews
+        {previewItems.length > 0 ? (
+          previewItems.map(({ block, orderedNumber }) => {
             switch (block.type) {
               case 'heading': {
                 const level = block.properties?.level || 2;
@@ -219,7 +307,7 @@ export const EmbedBlock: React.FC<EmbedBlockProps> = ({
               case 'ordered':
                 return (
                   <div key={block.id} className="flex items-start gap-1.5 pl-1">
-                    <span className="text-muted-foreground font-medium shrink-0">1.</span>
+                    <span className="text-muted-foreground font-medium shrink-0">{orderedNumber}.</span>
                     <span>{block.content || <span className="opacity-30 italic">Empty List Item</span>}</span>
                   </div>
                 );
@@ -322,3 +410,4 @@ export const EmbedBlock: React.FC<EmbedBlockProps> = ({
     </div>
   );
 };
+

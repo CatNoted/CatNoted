@@ -74,6 +74,32 @@ describe('Whitebox Test: parseDocumentGraph (Graph Parsing Logic)', () => {
     expect(rootNode?.rawName).toBe('My Awesome Root Document Title');
   });
 
+  it('should treat [[link|alias]] as a link to the target without duplicates', () => {
+    const blocks: BlockNode[] = [
+      { id: 'b1', type: 'text', content: 'See [[System Design|design]] and [[System Design]].' },
+    ];
+    const result = parseDocumentGraph(blocks);
+    const pages = result.nodes.filter((n) => n.id.startsWith('page-'));
+    expect(pages).toHaveLength(1);
+    expect(pages[0].id).toBe('page-system-design');
+    expect(result.edges).toHaveLength(1);
+  });
+
+  it('should ignore hex colors, URL fragments and code when parsing tags', () => {
+    const blocks: BlockNode[] = [
+      {
+        id: 'b1',
+        type: 'text',
+        content: 'color #fff and #ef4444, https://x.com/a#sec, `#incode` real #idea',
+      },
+    ];
+    const result = parseDocumentGraph(blocks);
+    const tags = result.nodes.filter((n) => n.type === 'tag');
+    expect(tags).toHaveLength(1);
+    expect(tags[0]).toBeDefined();
+    expect(tags[0]?.rawName?.toLowerCase()).toContain('idea');
+  });
+
   it('should parse single wiki-link [[Target Page]] correctly', () => {
     const blocks: BlockNode[] = [
       {

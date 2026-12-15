@@ -13,7 +13,7 @@ describe('BrowserVFS', () => {
     const list = vfs.list();
     expect(list.length).toBeGreaterThan(0);
     expect(list.some(f => f.path === 'skills/widget_maker.md')).toBe(true);
-    expect(list.some(f => f.path === 'settings/keys.json')).toBe(true);
+    expect(list.some(f => f.path === 'settings/keys.json')).toBe(false);
   });
 
   it('should read, write, and delete files', () => {

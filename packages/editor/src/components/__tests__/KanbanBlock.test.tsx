@@ -224,4 +224,116 @@ describe('KanbanBlock Component Tests', () => {
 
     document.body.removeChild(container);
   });
+
+  it('allows empty columns array without resurrecting DEFAULT_COLUMNS', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+
+    const Wrapper = () => {
+      const [columns, setColumns] = useState<KanbanColumn[]>([
+        { id: 'col-only', title: 'Only Column', cards: [] },
+      ]);
+      return (
+        <KanbanBlock
+          id="b-kanban"
+          title="Empty Test"
+          columns={columns}
+          onUpdateProps={(p) => {
+            if (p.columns !== undefined) setColumns(p.columns);
+          }}
+        />
+      );
+    };
+
+    await act(async () => {
+      const root = createRoot(container);
+      root.render(<Wrapper />);
+    });
+
+    expect(container.querySelectorAll('input[placeholder="Column Name"]').length).toBe(1);
+
+    const deleteColBtn = container.querySelector('button[title="Delete column"]') as HTMLButtonElement;
+    expect(deleteColBtn).not.toBeNull();
+
+    await act(async () => {
+      deleteColBtn.click();
+    });
+
+    expect(container.querySelectorAll('input[placeholder="Column Name"]').length).toBe(0);
+    expect(container.textContent).toContain('No columns yet.');
+    expect(container.textContent).not.toContain('To Do');
+
+    document.body.removeChild(container);
+  });
+
+  it('prevents column header input from initiating drag and reorders columns via grip drag', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+
+    const onUpdateProps = vi.fn();
+
+    await act(async () => {
+      const root = createRoot(container);
+      root.render(
+        <KanbanBlock
+          id="b-kanban"
+          title="Drag Test"
+          columns={initialColumns}
+          onUpdateProps={onUpdateProps}
+        />
+      );
+    });
+
+    const colInputs = container.querySelectorAll('input[placeholder="Column Name"]');
+    const firstColInput = colInputs[0] as HTMLInputElement;
+
+    // Header input must not be wrapped by a draggable ancestor
+    expect(firstColInput.closest('[draggable="true"]')).toBeNull();
+
+    // DragStart on input must be prevented and not start column drag
+    const dragEvt = new Event('dragstart', { bubbles: true, cancelable: true });
+    firstColInput.dispatchEvent(dragEvt);
+    expect(dragEvt.defaultPrevented).toBe(true);
+
+    // Dragging via grip sets draggedColId and highlights hovered target column (isOverCol)
+    const grips = container.querySelectorAll('[aria-label^="Drag column"]');
+    expect(grips.length).toBe(2);
+
+    const cols = container.querySelectorAll('[data-kanban-col]');
+    expect(cols.length).toBe(2);
+
+    const dataStore: Record<string, string> = {};
+    const mockDataTransfer = {
+      setData: (k: string, v: string) => { dataStore[k] = v; },
+      getData: (k: string) => dataStore[k] || '',
+      effectAllowed: 'move',
+    };
+
+    await act(async () => {
+      const startEvt = new Event('dragstart', { bubbles: true, cancelable: true }) as any;
+      startEvt.dataTransfer = mockDataTransfer;
+      grips[0].dispatchEvent(startEvt);
+    });
+
+    await act(async () => {
+      const overEvt = new Event('dragover', { bubbles: true, cancelable: true }) as any;
+      overEvt.dataTransfer = mockDataTransfer;
+      cols[1].dispatchEvent(overEvt);
+    });
+
+    expect(cols[1].className).toContain('border-primary');
+
+    await act(async () => {
+      const dropEvt = new Event('drop', { bubbles: true, cancelable: true }) as any;
+      dropEvt.dataTransfer = mockDataTransfer;
+      cols[1].dispatchEvent(dropEvt);
+    });
+
+    expect(onUpdateProps).toHaveBeenCalledWith({
+      columns: [initialColumns[1], initialColumns[0]],
+    });
+
+    document.body.removeChild(container);
+  });
 });
+

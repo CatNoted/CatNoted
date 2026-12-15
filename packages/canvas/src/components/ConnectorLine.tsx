@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useId, useRef } from 'react';
 
 interface ConnectorLineProps {
   startX: number;
@@ -10,8 +10,10 @@ interface ConnectorLineProps {
   arrowStart?: boolean;
   arrowEnd?: boolean;
   color?: string;
+  borderStyle?: 'solid' | 'dashed' | 'none';
+  opacity?: number;
   isSelected?: boolean;
-  onClick?: (e: React.MouseEvent) => void;
+  onClick?: (e: React.MouseEvent | React.PointerEvent) => void;
   forceShowLabel?: boolean;
   isBroken?: boolean;
 }
@@ -28,8 +30,17 @@ export const ConnectorLine: React.FC<ConnectorLineProps> = ({
   isSelected = false,
   onClick,
   forceShowLabel = false,
-  isBroken = false
+  isBroken = false,
+  color,
+  borderStyle = 'solid',
+  opacity = 1,
 }) => {
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const arrowId = `arrow-${uid}`;
+  const brokenArrowId = `broken-arrow-${uid}`;
+  const pointerHandledRef = useRef(false);
+  const stroke = !isBroken && color ? color : undefined;
+
   let path = '';
   if (type === 'straight') {
     path = `M ${startX} ${startY} L ${endX} ${endY}`;
@@ -44,7 +55,8 @@ export const ConnectorLine: React.FC<ConnectorLineProps> = ({
     }
   } else {
     // Use a softer cubic bezier curve
-    const dx = Math.abs(endX - startX) * 0.6;
+    // Sign-aware control offsets so leftward connectors (endX < startX) curve correctly
+    const dx = (endX - startX) * 0.6;
     const isHorizontal = Math.abs(endX - startX) > Math.abs(endY - startY);
     if (isHorizontal) {
       path = `M ${startX} ${startY} C ${startX + dx} ${startY}, ${endX - dx} ${endY}, ${endX} ${endY}`;
@@ -54,45 +66,25 @@ export const ConnectorLine: React.FC<ConnectorLineProps> = ({
     }
   }
 
+  const dashArray = isBroken
+    ? '4,4'
+    : borderStyle === 'dashed'
+      ? '6,4'
+      : borderStyle === 'none'
+        ? '2,4'
+        : undefined;
+
   return (
-    <svg className="absolute inset-0 pointer-events-none w-full h-full overflow-visible z-0 group">
+    <svg
+      style={{ opacity }}
+      className="absolute inset-0 pointer-events-none w-full h-full overflow-visible z-0 group"
+    >
       <defs>
-        <marker
-          id="arrow"
-          viewBox="0 0 10 10"
-          refX="8"
-          refY="5"
-          markerWidth="5"
-          markerHeight="5"
-          orient="auto-start-reverse"
-        >
-          <path d="M 0 1 L 9 5 L 0 9 z" className="fill-primary/60" />
+        <marker id={arrowId} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 9 5 L 0 9 z" fill={stroke || 'currentColor'} className={stroke ? undefined : 'text-primary'} />
         </marker>
-
-        {/* Slightly larger, softer shadow arrow for focus states (if needed later) */}
-        <marker
-          id="arrow-hover"
-          viewBox="0 0 10 10"
-          refX="8"
-          refY="5"
-          markerWidth="5"
-          markerHeight="5"
-          orient="auto-start-reverse"
-        >
-          <path d="M 0 1 L 9 5 L 0 9 z" className="fill-primary" />
-        </marker>
-
-        {/* Broken arrow marker in rose color */}
-        <marker
-          id="broken-arrow"
-          viewBox="0 0 10 10"
-          refX="8"
-          refY="5"
-          markerWidth="5"
-          markerHeight="5"
-          orient="auto-start-reverse"
-        >
-          <path d="M 0 1 L 9 5 L 0 9 z" className="fill-destructive" />
+        <marker id={brokenArrowId} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 9 5 L 0 9 z" className="fill-danger" />
         </marker>
       </defs>
 
@@ -121,10 +113,21 @@ export const ConnectorLine: React.FC<ConnectorLineProps> = ({
             if (onClick) onClick(e as any);
           }
         }}
-        onMouseDown={(e) => {
+        onPointerDown={(e) => {
+          pointerHandledRef.current = true;
           e.stopPropagation();
           if (onClick) onClick(e);
         }}
+        onMouseDown={(e) => {
+          if (pointerHandledRef.current) {
+            pointerHandledRef.current = false;
+            e.stopPropagation();
+            return;
+          }
+          e.stopPropagation();
+          if (onClick) onClick(e);
+        }}
+        style={{ touchAction: 'none' }}
       />
 
       {/* Main connector path */}
@@ -132,31 +135,32 @@ export const ConnectorLine: React.FC<ConnectorLineProps> = ({
         d={path}
         fill="none"
         className={isBroken
-          ? `stroke-destructive/80 hover:stroke-destructive transition-colors`
-          : `${
+          ? 'stroke-danger/85 hover:stroke-danger transition-colors'
+          : stroke ? 'transition-colors' : `${
               isSelected
                 ? 'stroke-primary'
                 : 'stroke-primary/60 hover:stroke-primary'
             } transition-colors`
         }
-        strokeDasharray={isBroken ? "4,4" : undefined}
-        strokeWidth={isSelected ? "3" : "2.5"}
-        markerStart={arrowStart ? (isBroken ? "url(#broken-arrow)" : "url(#arrow)") : undefined}
-        markerEnd={arrowEnd ? (isBroken ? "url(#broken-arrow)" : "url(#arrow)") : undefined}
+        stroke={stroke}
+        strokeDasharray={dashArray}
+        strokeWidth={isSelected ? '3' : '2.5'}
+        markerStart={arrowStart ? (isBroken ? `url(#${brokenArrowId})` : `url(#${arrowId})`) : undefined}
+        markerEnd={arrowEnd ? (isBroken ? `url(#${brokenArrowId})` : `url(#${arrowId})`) : undefined}
       />
 
       {label && (
         <text
           x={(startX + endX) / 2}
-          y={(startY + endY) / 2 - 8}
+          y={(startY + endY) / 2 - 18}
           className={isBroken
-            ? `fill-destructive font-semibold text-[10px] tracking-wide pointer-events-none opacity-100`
+            ? 'fill-danger font-semibold text-[10px] tracking-wide pointer-events-none opacity-100'
             : `fill-primary font-medium text-[10px] tracking-wide transition-opacity duration-200 pointer-events-none ${
                 forceShowLabel ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
               }`
           }
           textAnchor="middle"
-          style={{ textShadow: '0 1px 2px rgba(255,255,255,0.8)' }}
+          style={{ paintOrder: 'stroke', stroke: 'hsl(var(--background))', strokeWidth: 3, strokeLinejoin: 'round' }}
         >
           {label}
         </text>
