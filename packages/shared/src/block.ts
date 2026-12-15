@@ -102,5 +102,6 @@ export interface PageMeta {
   updatedAt?: number;
   isInfoExpanded?: boolean;
   isDeleted?: boolean;
+  journalDate?: string;
 }
 

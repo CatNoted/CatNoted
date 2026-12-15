@@ -15,7 +15,7 @@
   "scripts": {
     "dev": "tsc --watch",
     "build": "tsc",
-    "lint": "echo 'lintshared'",
+    "lint": "eslint src",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

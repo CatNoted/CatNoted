@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { BlockNode, BlockType, CanvasElement, GraphNode, GraphEdge, WidgetSpec, AgentMessage } from '../index.js';
+import { BlockNode, BlockType, CanvasElement, GraphNode, GraphEdge, WidgetSpec, AgentMessage, PageMeta } from '../index.js';
 
 describe('Whitebox Test: @catnoted/shared Data Structures & Schemas', () => {
   it('should instantiate a valid BlockNode object with all property fields', () => {
@@ -25,13 +25,34 @@ describe('Whitebox Test: @catnoted/shared Data Structures & Schemas', () => {
   it('should support all specified BlockTypes', () => {
     const validTypes: BlockType[] = [
       'text', 'heading', 'list', 'image', 'widget',
-      'bullet', 'ordered', 'todo', 'quote', 'code', 'divider'
+      'bullet', 'ordered', 'todo', 'quote', 'code', 'divider',
+      'toggle', 'callout', 'math', 'table', 'bookmark', 'embed', 'kanban'
     ];
 
     validTypes.forEach((type) => {
       const b: BlockNode = { id: `id-${type}`, type, content: `Sample ${type}` };
       expect(b.type).toBe(type);
     });
+  });
+
+  it('should support PageMeta with optional journalDate and metadata fields', () => {
+    const meta: PageMeta = {
+      id: 'journal-2026-12-15',
+      title: 'December 15, 2026',
+      icon: '📅',
+      fontStyle: 'sans',
+      fullWidth: false,
+      isFavorite: true,
+      createdAt: 1797340000000,
+      updatedAt: 1797340000000,
+      isInfoExpanded: false,
+      isDeleted: false,
+      journalDate: '2026-12-15',
+    };
+
+    expect(meta.id).toBe('journal-2026-12-15');
+    expect(meta.journalDate).toBe('2026-12-15');
+    expect(meta.isFavorite).toBe(true);
   });
 
   it('should instantiate CanvasElement and validate connector specs', () => {

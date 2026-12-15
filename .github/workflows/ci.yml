@@ -8,8 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
   ci:
@@ -45,10 +44,101 @@ jobs:
     name: Auto Merge
     needs: ci
     runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
     steps:
-      - name: Enable auto-merge for PRs
-        run: gh pr merge --auto --merge "$PR_URL" || echo "Auto-merge could not be enabled"
+      - name: Wait for E2E, auto-merge PR, and dispatch main deployments
         env:
-          PR_URL: ${{github.event.pull_request.html_url}}
-          GH_TOKEN: ${{secrets.GITHUB_TOKEN}}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          # 1. Wait for Playwright E2E (`e2e`) check on the PR head commit to complete & pass
+          e2e_ok=false
+          check_runs_json=""
+          for i in $(seq 1 60); do
+            check_runs_json=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?per_page=100")
+            e2e_json=$(printf '%s' "$check_runs_json" | jq -c '[.check_runs[] | select(.name == "e2e")] | sort_by(.id) | last // empty')
+            if [ -n "$e2e_json" ]; then
+              e2e_status=$(printf '%s' "$e2e_json" | jq -r '.status')
+              e2e_conclusion=$(printf '%s' "$e2e_json" | jq -r '.conclusion // ""')
+              echo "e2e check status=$e2e_status conclusion=$e2e_conclusion (attempt $i)"
+              if [ "$e2e_status" = "completed" ]; then
+                if [ "$e2e_conclusion" = "success" ]; then
+                  e2e_ok=true
+                  break
+                else
+                  echo "Playwright E2E did not succeed (conclusion=$e2e_conclusion); skipping auto-merge and deploys."
+                  exit 1
+                fi
+              fi
+            else
+              echo "Waiting for e2e check run to appear (attempt $i)"
+            fi
+            sleep 5
+          done
+
+          if [ "$e2e_ok" != "true" ]; then
+            echo "Timed out waiting for Playwright E2E check to complete."
+            exit 1
+          fi
+
+          # 2. Ensure no other completed check run failed
+          failed_checks=$(printf '%s' "$check_runs_json" | jq '[.check_runs[] | select(.name != "Auto Merge" and .status == "completed" and (.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled" or .conclusion == "action_required"))] | length')
+          if [ "$failed_checks" -gt 0 ]; then
+            echo "One or more checks failed on commit $HEAD_SHA; skipping merge."
+            exit 1
+          fi
+
+          # 3. Auto-merge / merge PR if still open
+          pr_state=$(gh pr view "$PR_URL" --json state --jq '.state')
+          merged_now=false
+          if [ "$pr_state" = "OPEN" ]; then
+            if gh pr merge --auto --merge "$PR_URL" || gh pr merge --merge "$PR_URL"; then
+              merged_now=true
+            else
+              echo "Auto-merge could not be completed"
+            fi
+          fi
+
+          # 4. Verify PR state is MERGED
+          merged=false
+          merged_by=""
+          for i in $(seq 1 12); do
+            pr_info=$(gh pr view "$PR_URL" --json state,mergedBy)
+            pr_state=$(printf '%s' "$pr_info" | jq -r '.state')
+            merged_by=$(printf '%s' "$pr_info" | jq -r '.mergedBy.login // ""')
+            echo "PR #$PR_NUMBER state=$pr_state mergedBy=$merged_by (attempt $i)"
+            if [ "$pr_state" = "MERGED" ]; then
+              merged=true
+              break
+            fi
+            if [ "$pr_state" = "CLOSED" ]; then
+              echo "PR #$PR_NUMBER was closed without merging; skipping deployments."
+              exit 0
+            fi
+            if [ "$merged_now" != "true" ]; then
+              break
+            fi
+            sleep 5
+          done
+
+          if [ "$merged" != "true" ]; then
+            echo "PR #$PR_NUMBER is not in MERGED state (state=$pr_state); skipping deployments."
+            exit 0
+          fi
+
+          # 5. GITHUB_TOKEN merges suppress on:push events on main, so dispatch deployments explicitly
+          if [ "$merged_now" = "true" ] || [ "$merged_by" = "app/github-actions" ] || [ "$merged_by" = "github-actions[bot]" ]; then
+            echo "PR #$PR_NUMBER is MERGED via GITHUB_TOKEN and checks succeeded; dispatching Deploy to Vercel and Storybook to GitHub Pages on main..."
+            gh workflow run vercel-deploy.yml -R "${GITHUB_REPOSITORY}" --ref main
+            gh workflow run storybook-pages.yml -R "${GITHUB_REPOSITORY}" --ref main
+          else
+            echo "PR #$PR_NUMBER was merged by $merged_by; skipping manual dispatch since on:push applies."
+          fi
