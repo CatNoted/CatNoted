@@ -1506,7 +1506,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                               className={`p-2.5 rounded-xl text-xs leading-relaxed ${
                                 msg.sender === "user"
                                   ? "bg-primary text-primary-foreground rounded-tr-none shadow-sm"
-                                  : "bg-muted text-foreground rounded-tl-none border border-transparent dark:border-ink-secondary"
+                                  : "bg-muted text-foreground rounded-tl-none border border-transparent dark:border-border"
                               }`}
                             >
                               {msg.text}
